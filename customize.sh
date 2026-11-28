@@ -4,7 +4,7 @@
 RUNDIR=/data/adb/k70u_smartgov
 
 ui_print "------------------------------------------"
-ui_print " K70U 智能省电流畅调度  v1.1.0"
+ui_print " K70U 智能省电流畅调度  v1.1.1"
 ui_print " 适配: rothko / MT6989 / 天玑 9300+"
 ui_print "------------------------------------------"
 
@@ -54,6 +54,11 @@ fi
 chmod 0644 "$RUNDIR/config.cfg" 2>/dev/null
 [ -f "$RUNDIR/app_profiles.cfg" ] || printf '# K70U SmartGov 分应用档位配置 (包名=performance|balanced|powersave)\n' > "$RUNDIR/app_profiles.cfg" 2>/dev/null
 chmod 0644 "$RUNDIR/app_profiles.cfg" 2>/dev/null
+# 清理旧版本可能被开机限频污染的 scaling_max_freq 备份记录
+if [ -f "$RUNDIR/backup.tsv" ]; then
+  grep -v 'scaling_max_freq|' "$RUNDIR/backup.tsv" > "$RUNDIR/backup.tsv.tmp" 2>/dev/null \
+    && mv -f "$RUNDIR/backup.tsv.tmp" "$RUNDIR/backup.tsv"
+fi
 echo 0 > "$RUNDIR/boot_count" 2>/dev/null
 rm -f "$RUNDIR/disabled" "$RUNDIR/scened.pid" 2>/dev/null
 

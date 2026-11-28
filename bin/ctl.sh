@@ -151,22 +151,34 @@ do_telemetry() {
   first_c=1
   for p in /sys/devices/system/cpu/cpufreq/policy[0-9]*; do
     [ -d "$p" ] || continue
-    cf=$(head -n 1 "$p/scaling_cur_freq" 2>/dev/null | tr -d '\r')
-    sf=$(head -n 1 "$p/scaling_max_freq" 2>/dev/null | tr -d '\r')
-    mf=$(head -n 1 "$p/cpuinfo_max_freq" 2>/dev/null | tr -d '\r')
-    gov=$(head -n 1 "$p/scaling_governor" 2>/dev/null | tr -d '\r')
-    cs=$(head -n 1 "$p/affected_cpus" 2>/dev/null | tr -d '\r')
+    IFS= read -r cf < "$p/scaling_cur_freq" 2>/dev/null || cf=0; cf=${cf%%$'\r'*}
+    IFS= read -r sf < "$p/scaling_max_freq" 2>/dev/null || sf=0; sf=${sf%%$'\r'*}
+    IFS= read -r mf < "$p/cpuinfo_max_freq" 2>/dev/null || mf=0; mf=${mf%%$'\r'*}
+    IFS= read -r gov < "$p/scaling_governor" 2>/dev/null || gov=''; gov=${gov%%$'\r'*}
+    IFS= read -r cs < "$p/affected_cpus" 2>/dev/null || cs=''; cs=${cs%%$'\r'*}
     [ "$first_c" = "1" ] && first_c=0 || clusters_json="$clusters_json,"
     clusters_json="$clusters_json{\"id\":\"${p##*/}\",\"cpus\":\"$(json_esc "$cs")\",\"cur\":$(num "$cf"),\"scale_max\":$(num "$sf"),\"hw_max\":$(num "$mf"),\"gov\":\"$(json_esc "$gov")\"}"
   done
   clusters_json="$clusters_json]"
 
-  # GPU 实时频率
+  # GPU 实时频率（直接读 sysfs/procfs，不触发 gpu.sh OPP 全表解析）
   gpu_cur=0
-  [ -f "$GPUSH" ] && {
-    gc=$(sh "$GPUSH" status 2>/dev/null | sed -n 's/^当前频率.*: \([0-9]*\).*/\1/p' | head -n 1)
-    gpu_cur=$(num "$gc")
-  }
+  if [ -r /proc/gpufreqv2/gpufreq_status ]; then
+    gc=$(grep -m1 'GPU.*OPP' /proc/gpufreqv2/gpufreq_status 2>/dev/null | grep -oE 'Freq:[[:space:]]*[0-9]+' | grep -oE '[0-9]+')
+    [ -n "$gc" ] && gpu_cur=$((gc / 1000))
+  fi
+  if [ "$gpu_cur" -eq 0 ]; then
+    for gd in /sys/class/devfreq/*; do
+      [ -r "$gd/cur_freq" ] || continue
+      case "${gd##*/}" in
+        *[Gg][Pp][Uu]*|*[Mm][Aa][Ll][Ii]*)
+          IFS= read -r gh < "$gd/cur_freq" 2>/dev/null || gh=''
+          gh=${gh%%$'\r'*}
+          case "$gh" in ''|*[!0-9]*) ;; *) [ "$gh" -gt 100000 ] && gpu_cur=$((gh / 1000000)) || gpu_cur=$gh; break ;; esac
+          ;;
+      esac
+    done
+  fi
   gpu_max_lock=0
   [ -f "$RUNDIR/gpu.state" ] && gpu_max_lock=$(num "$(sed -n 's/^gpu_max=//p' "$RUNDIR/gpu.state" 2>/dev/null | head -n 1)")
 
@@ -174,7 +186,7 @@ do_telemetry() {
   [ -f "$BAK" ] && bak_n=$(wc -l < "$BAK" 2>/dev/null)
 
   printf '{'
-  printf '"version":"1.1.0",'
+  printf '"version":"1.1.1",'
   printf '"enabled":%s,' "$enabled"
   printf '"profile":"%s",' "$(json_esc "$prof")"
   printf '"locked":"%s",' "$(json_esc "$lock")"
@@ -214,7 +226,7 @@ do_status() {
   byp_txt='未开启'
   bypass_active && byp_txt='旁路供电生效中'
   printf '==========================================\n'
-  printf ' K70U 智能省电流畅调度  v1.1.0\n'
+  printf ' K70U 智能省电流畅调度  v1.1.1\n'
   printf '==========================================\n'
   printf ' 机型      : %s\n' "$dev"
   printf ' 模块状态  : %s\n' "$enabled"
@@ -467,7 +479,7 @@ case "$CMD" in
     ;;
 
   *)
-    printf 'K70U 智能省电流畅调度 v1.1.0\n'
+    printf 'K70U 智能省电流畅调度 v1.1.1\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'
