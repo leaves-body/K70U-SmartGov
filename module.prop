@@ -1,6 +1,6 @@
 id=k70u_smartgov
 name=K70U 智能省电流畅调度
-version=v1.1.1
-versionCode=3
+version=v1.1.2
+versionCode=4
 author=酷安@神策ovo
 description=Redmi K70 至尊版(rothko/天玑9300+)专用：智能场景调度+分应用策略+GPU限频+充电温控，省电流畅兼得，全参数可还原，开机失败自动回滚

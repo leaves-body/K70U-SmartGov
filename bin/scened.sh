@@ -89,9 +89,19 @@ decide() {
   # 2) 游戏/性能应用（含粘滞期）
   if [ "$scr" = "on" ] && [ "$game_hold" -gt 0 ]; then TARGET=performance; return 0; fi
 
-  # 3) CPU 温度保护 & 充电电池温控保护（带 2°C 回差防抖）
+  # 3) CPU 温度保护（带 3°C 回差防抖，杜绝阈值附近反复切档导致帧率乱跳）
+  #    & 充电电池温控保护（带 2°C 回差防抖）
   guard=$(num "$(cfg_get THERMAL_GUARD_C 72)")
-  if [ "$guard" -gt 0 ] && [ "$t_cpu" -ge "$guard" ]; then TARGET=powersave; return 0; fi
+  if [ "$guard" -gt 0 ]; then
+    if [ "$t_cpu" -ge "$guard" ]; then
+      guard_hot=1
+    elif [ "$t_cpu" -le $((guard - 3)) ]; then
+      guard_hot=0
+    fi
+    if [ "${guard_hot:-0}" = "1" ]; then TARGET=powersave; return 0; fi
+  else
+    guard_hot=0
+  fi
 
   cth=$(num "$(cfg_get CHG_THERMAL_C 42)")
   if [ "$cth" -gt 0 ] && is_charging "$chg"; then
@@ -122,9 +132,18 @@ decide() {
     return 0
   fi
 
-  # 6) 低电量
+  # 6) 低电量（带 3% 回差：≤阈值进省电，≥阈值+3 恢复，防止临界电量反复切档）
   low=$(num "$(cfg_get LOW_BATTERY 20)")
-  if [ "$low" -gt 0 ] && [ "$cap" -le "$low" ]; then TARGET=powersave; return 0; fi
+  if [ "$low" -gt 0 ]; then
+    if [ "$cap" -le "$low" ]; then
+      low_hit=1
+    elif [ "$cap" -ge $((low + 3)) ]; then
+      low_hit=0
+    fi
+    if [ "${low_hit:-0}" = "1" ]; then TARGET=powersave; return 0; fi
+  else
+    low_hit=0
+  fi
 
   # 7) 息屏 / 夜间
   if [ "$scr" = "off" ] && is_on "$(cfg_get SCREEN_OFF_POWERSAVE 1)"; then
@@ -150,6 +169,8 @@ t_cpu=0
 t_hard=0
 t_batt=0
 chg_hot=0
+guard_hot=0
+low_hit=0
 last_maint=0
 
 while :; do
