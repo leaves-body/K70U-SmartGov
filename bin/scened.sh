@@ -90,7 +90,7 @@ decide() {
   if [ "$scr" = "on" ] && [ "$game_hold" -gt 0 ]; then TARGET=performance; return 0; fi
 
   # 3) CPU 温度保护（带 3°C 回差防抖，杜绝阈值附近反复切档导致帧率乱跳）
-  #    & 充电电池温控保护（带 2°C 回差防抖）
+  #    & 充电电池温控保护（带 4°C 回差防抖，防充电发热反复切档）
   guard=$(num "$(cfg_get THERMAL_GUARD_C 72)")
   if [ "$guard" -gt 0 ]; then
     if [ "$t_cpu" -ge "$guard" ]; then
@@ -107,7 +107,7 @@ decide() {
   if [ "$cth" -gt 0 ] && is_charging "$chg"; then
     if [ "$t_batt" -ge "$cth" ]; then
       chg_hot=1
-    elif [ "$t_batt" -le $((cth - 2)) ]; then
+    elif [ "$t_batt" -le $((cth - 4)) ]; then
       chg_hot=0
     fi
     if [ "${chg_hot:-0}" = "1" ]; then TARGET=powersave; return 0; fi
