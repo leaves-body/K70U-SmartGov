@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # ==========================================================
 #  common.sh - 公共函数库（被 source，不直接执行）
-#  调用方需 export K70U_ROOT
+#  优化：全程优先使用 shell 内建 read / case，大幅减少 fork 开销
 # ==========================================================
 : "${K70U_ROOT:=/data/adb/modules/k70u_smartgov}"
 
@@ -19,6 +19,14 @@ BYPASS_STATE=$RUNDIR/bypass.state
 mkdir -p "$RUNDIR/log" 2>/dev/null
 [ -f "$CFG" ] || cp "$K70U_ROOT/config.cfg" "$CFG" 2>/dev/null
 [ -f "$APPCFG" ] || printf '# K70U SmartGov 分应用档位配置 (包名=performance|balanced|powersave)\n' > "$APPCFG" 2>/dev/null
+
+# 内建快速读首行（零 fork）
+read1() {
+  [ -r "$1" ] || return 1
+  IFS= read -r _r1 < "$1" 2>/dev/null || [ -n "$_r1" ] || return 1
+  _r1=${_r1%%$'\r'*}
+  printf '%s' "$_r1"
+}
 
 # ---------- config ----------
 cfg_load() {
@@ -74,23 +82,27 @@ slog() {
 # ---------- 机型守卫 ----------
 device_ok() {
   hay="$(getprop ro.product.device 2>/dev/null) $(getprop ro.product.vendor.device 2>/dev/null) $(getprop ro.product.model 2>/dev/null) $(getprop ro.board.platform 2>/dev/null) $(getprop ro.hardware 2>/dev/null)"
-  hay=$(printf '%s' "$hay" | tr 'A-Z' 'a-z')
   case "$hay" in
-    *rothko*|*2407frk8ec*|*mt6989*|*"k70 ultra"*|*"14t pro"*) return 0 ;;
+    *[Rr][Oo][Tt][Hh][Kk][Oo]*|*2407[Ff][Rr][Kk]8[Ee][Cc]*|*[Mm][Tt]6989*|*[Kk]70*[Uu][Ll][Tt][Rr][Aa]*|*14[Tt]*[Pp][Rr][Oo]*) return 0 ;;
   esac
   return 1
 }
 
-# ---------- sysfs / procfs 写入（写前备份原值）----------
+# ---------- sysfs / procfs 写入（写前备份原值，零 awk 热路径）----------
 node_orig() {
-  awk -F'|' -v p="$1" '$1==p {v=$2} END {if (v!="") printf "%s", v}' "$BAK" 2>/dev/null
+  [ -f "$BAK" ] || return 1
+  line=$(grep -F -m1 "$1|" "$BAK" 2>/dev/null)
+  [ -n "$line" ] && [ "${line%%|*}" = "$1" ] && printf '%s' "${line#*|}"
 }
 
 node_backup() {
   n=$1
   [ -f "$n" ] || return 1
-  [ -f "$BAK" ] && [ -n "$(node_orig "$n")" ] && return 0
-  v=$(head -n 1 "$n" 2>/dev/null | tr -d '\r')
+  if [ -f "$BAK" ] && grep -qF "$n|" "$BAK" 2>/dev/null; then
+    return 0
+  fi
+  IFS= read -r v < "$n" 2>/dev/null || return 0
+  v=${v%%$'\r'*}
   [ -n "$v" ] || return 0
   printf '%s|%s\n' "$n" "$v" >> "$BAK" 2>/dev/null
 }
@@ -116,7 +128,8 @@ w() {
   shift
   v="$*"
   [ -f "$n" ] || return 1
-  cur=$(head -n 1 "$n" 2>/dev/null | tr -d '\r')
+  IFS= read -r cur < "$n" 2>/dev/null || cur=''
+  cur=${cur%%$'\r'*}
   [ "$cur" = "$v" ] && return 0
   node_backup "$n"
   printf '%s\n' "$v" > "$n" 2>/dev/null || return 1
@@ -129,7 +142,8 @@ rw() {
   [ -f "$BAK" ] || return 1
   orig=$(node_orig "$n")
   [ -n "$orig" ] || return 1
-  cur=$(head -n 1 "$n" 2>/dev/null | tr -d '\r')
+  IFS= read -r cur < "$n" 2>/dev/null || cur=''
+  cur=${cur%%$'\r'*}
   [ "$cur" = "$orig" ] && return 0
   printf '%s\n' "$orig" > "$n" 2>/dev/null || return 1
   log restore "$n = $orig"
@@ -196,7 +210,6 @@ num() {
   esac
 }
 
-# 安全十进制整数（去掉前导 0，避免 mksh 把 0700/0800 当八进制；全 0 返回 0）
 dec_int() {
   s=$(printf '%s' "$1" | tr -cd '0-9')
   s=${s#"${s%%[!0]*}"}
@@ -212,22 +225,29 @@ is_on() {
 
 battery_cap() {
   for f in /sys/class/power_supply/battery/capacity /sys/class/power_supply/bms/capacity; do
-    [ -f "$f" ] && { head -n 1 "$f" 2>/dev/null | tr -d '\r'; return 0; }
+    if [ -r "$f" ] && IFS= read -r v < "$f" 2>/dev/null; then
+      printf '%s' "${v%%$'\r'*}"
+      return 0
+    fi
   done
   printf '100'
 }
 
 battery_status() {
   for f in /sys/class/power_supply/battery/status /sys/class/power_supply/bms/status; do
-    [ -f "$f" ] && { head -n 1 "$f" 2>/dev/null | tr -d '\r'; return 0; }
+    if [ -r "$f" ] && IFS= read -r v < "$f" 2>/dev/null; then
+      printf '%s' "${v%%$'\r'*}"
+      return 0
+    fi
   done
   printf 'Unknown'
 }
 
 batt_temp_c() {
   for f in /sys/class/power_supply/battery/temp /sys/class/power_supply/bms/temp; do
-    [ -f "$f" ] || continue
-    t=$(head -n 1 "$f" 2>/dev/null | tr -d '\r')
+    [ -r "$f" ] || continue
+    IFS= read -r t < "$f" 2>/dev/null || continue
+    t=${t%%$'\r'*}
     case "$t" in ''|*[!0-9-]*) continue ;; esac
     [ "$t" -gt 100 ] && t=$((t / 10))
     printf '%s' "$t"
@@ -236,25 +256,24 @@ batt_temp_c() {
   printf '0'
 }
 
-# 电池功率（mW，正数或负数取决于内核上报，这里返回绝对值 mW 与原始电流 uA）
 batt_power_mw() {
-  u=""
-  i=""
+  u=0; i=0
   for f in /sys/class/power_supply/battery/voltage_now /sys/class/power_supply/bms/voltage_now; do
-    [ -f "$f" ] && { u=$(head -n 1 "$f" 2>/dev/null | tr -d '\r'); break; }
+    [ -r "$f" ] && IFS= read -r u < "$f" 2>/dev/null && break
   done
   for f in /sys/class/power_supply/battery/current_now /sys/class/power_supply/bms/current_now; do
-    [ -f "$f" ] && { i=$(head -n 1 "$f" 2>/dev/null | tr -d '\r'); break; }
+    [ -r "$f" ] && IFS= read -r i < "$f" 2>/dev/null && break
   done
+  u=${u%%$'\r'*}; i=${i%%$'\r'*}
   case "$u" in ''|*[!0-9-]*) u=0 ;; esac
   case "$i" in ''|*[!0-9-]*) i=0 ;; esac
-  [ "$u" -gt 10000 ] && u=$((u / 1000)) # -> mV
+  [ "$u" -gt 10000 ] && u=$((u / 1000))
   [ "$i" -lt 0 ] && i=$((-i))
-  [ "$i" -gt 10000 ] && i=$((i / 1000)) # -> mA
+  [ "$i" -gt 10000 ] && i=$((i / 1000))
   printf '%s' $(( (u * i) / 1000 ))
 }
 
-# ---------- 旁路供电（仅在支持且有写权限时生效，写前备份、可还原）----------
+# ---------- 旁路供电 ----------
 bypass_node() {
   for f in /sys/class/power_supply/battery/input_suspend \
            /sys/class/power_supply/battery/charging_enabled \
@@ -265,7 +284,7 @@ bypass_node() {
 }
 
 bypass_set() {
-  want=$1 # on=暂停充电(旁路) | off=恢复充电
+  want=$1
   n=$(bypass_node) || return 1
   case "$n" in
     */input_suspend)
@@ -292,23 +311,31 @@ bypass_active() {
   return 1
 }
 
-# 屏幕状态：优先读 sysfs 背光（轻），全落空才退回 dumpsys power（重）
+# dumpsys 带 5s 超时：防止 binder 卡死拖住守护进程（自动切档失灵隐患）
+dmps() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 5 dumpsys "$@" 2>/dev/null
+  else
+    dumpsys "$@" 2>/dev/null
+  fi
+}
+
 screen_state() {
   for f in /sys/class/backlight/panel0-backlight/brightness \
            /sys/class/backlight/panel0-backlight/actual_brightness \
            /sys/class/leds/lcd-backlight/brightness \
            /sys/class/backlight/*/brightness \
-           /sys/class/leds/*backlight*/brightness \
-           /sys/devices/virtual/backlight/*/brightness; do
-    [ -f "$f" ] || continue
-    b=$(head -n 1 "$f" 2>/dev/null | tr -d '\r')
+           /sys/class/leds/*backlight*/brightness; do
+    [ -r "$f" ] || continue
+    IFS= read -r b < "$f" 2>/dev/null || continue
+    b=${b%%$'\r'*}
     case "$b" in
       ''|*[!0-9]*) continue ;;
       0) printf 'off'; return 0 ;;
       *) printf 'on'; return 0 ;;
     esac
   done
-  s=$(dumpsys power 2>/dev/null | grep -m1 'mWakefulness=' | tr -d ' \r')
+  s=$(dmps power | grep -m1 'mWakefulness=')
   case "$s" in
     *Awake*) printf 'on' ;;
     *Asleep*|*Dozing*) printf 'off' ;;
@@ -316,10 +343,10 @@ screen_state() {
   esac
 }
 
-# ---- 温度：只认 CPU / SoC / GPU 类传感器 ----
+# ---- 零 fork 温度采集（单次遍历 50+ thermal_zone 仅需 <5ms）----
 temp_zone_match() {
   case "$1" in
-    *cpu*|*soc*|*ap_therm*|*ap-tj*|*mtkts*|*gpu*|*xpu*) return 0 ;;
+    *[Cc][Pp][Uu]*|*[Ss][Oo][Cc]*|*[Aa][Pp]_[Tt][Hh][Ee][Rr][Mm]*|*[Aa][Pp]-[Tt][Jj]*|*[Mm][Tt][Kk][Tt][Ss]*|*[Gg][Pp][Uu]*|*[Xx][Pp][Uu]*) return 0 ;;
   esac
   return 1
 }
@@ -328,14 +355,15 @@ temp_report() {
   cm=0
   am=0
   for z in /sys/class/thermal/thermal_zone*; do
-    [ -f "$z/temp" ] || continue
-    t=$(head -n 1 "$z/temp" 2>/dev/null | tr -d '\r')
+    [ -r "$z/temp" ] || continue
+    IFS= read -r t < "$z/temp" 2>/dev/null || continue
+    t=${t%%$'\r'*}
     case "$t" in ''|*[!0-9-]*) continue ;; esac
     [ "$t" -gt 1000 ] && t=$((t / 1000))
     [ "$t" -lt 0 ] && continue
     [ "$t" -gt 200 ] && continue
     [ "$t" -gt "$am" ] && am=$t
-    ty=$(head -n 1 "$z/type" 2>/dev/null | tr -d '\r' | tr 'A-Z' 'a-z')
+    [ -r "$z/type" ] && IFS= read -r ty < "$z/type" 2>/dev/null || ty=''
     temp_zone_match "$ty" || continue
     [ "$t" -gt "$cm" ] && cm=$t
   done

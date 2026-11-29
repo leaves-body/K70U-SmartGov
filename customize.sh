@@ -4,7 +4,7 @@
 RUNDIR=/data/adb/k70u_smartgov
 
 ui_print "------------------------------------------"
-ui_print " K70U 智能省电流畅调度  v1.1.2"
+ui_print " K70U 智能省电流畅调度  v1.1.3"
 ui_print " 适配: rothko / MT6989 / 天玑 9300+"
 ui_print "------------------------------------------"
 
@@ -50,6 +50,30 @@ else
     esac
   done < "$MODPATH/config.cfg"
   ui_print " 保留已有配置（升级同步新增 ${added} 项默认参数）"
+  # GAME_PKGS 升级合并：把新版默认游戏包（如无畏契约 com.tencent.tmgp.codev）补进现有列表
+  newpk=$(grep -m1 '^GAME_PKGS=' "$MODPATH/config.cfg" 2>/dev/null | cut -d= -f2- | tr -d '\r')
+  curpk=$(grep -m1 '^GAME_PKGS=' "$RUNDIR/config.cfg" 2>/dev/null | cut -d= -f2- | tr -d '\r')
+  if [ -n "$newpk" ]; then
+    merged="$curpk"
+    addn=0
+    oldIFS=$IFS
+    IFS=','
+    for gp in $newpk; do
+      gp=$(printf '%s' "$gp" | tr -d ' \r')
+      [ -z "$gp" ] && continue
+      case ",$merged," in
+        *",$gp,"*) ;;
+        *) merged="${merged:+$merged,}$gp"; addn=$((addn + 1)) ;;
+      esac
+    done
+    IFS=$oldIFS
+    if [ "$addn" -gt 0 ]; then
+      grep -v '^GAME_PKGS=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null
+      printf 'GAME_PKGS=%s\n' "$merged" >> "$RUNDIR/config.cfg.tmp"
+      mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+      ui_print " 游戏识别列表已合并新版 ${addn} 个包（含无畏契约）"
+    fi
+  fi
 fi
 chmod 0644 "$RUNDIR/config.cfg" 2>/dev/null
 [ -f "$RUNDIR/app_profiles.cfg" ] || printf '# K70U SmartGov 分应用档位配置 (包名=performance|balanced|powersave)\n' > "$RUNDIR/app_profiles.cfg" 2>/dev/null

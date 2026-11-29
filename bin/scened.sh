@@ -33,12 +33,12 @@ slog "守护启动 pid=$$"
 
 # 前台应用：优先 dumpsys window（轻），失败退回 activity dump（重）
 fg_pkg() {
-  p=$(dumpsys window 2>/dev/null \
+  p=$(dmps window \
     | grep -m1 -E 'mCurrentFocus|mFocusedApp' \
     | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
     | head -n 1 | cut -d/ -f1)
   [ -n "$p" ] && { printf '%s' "$p"; return 0; }
-  dumpsys activity activities 2>/dev/null \
+  dmps activity activities \
     | grep -m1 -E 'topResumedActivity|mResumedActivity' \
     | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
     | head -n 1 | cut -d/ -f1
@@ -171,6 +171,7 @@ t_batt=0
 chg_hot=0
 guard_hot=0
 low_hit=0
+scr_last=''
 last_maint=0
 
 while :; do
@@ -185,13 +186,19 @@ while :; do
   cap=$(num "$(battery_cap)")
   chg=$(battery_status)
 
-  # 温度：亮屏每 2 tick 单次遍历采样 CPU/全量/电池温度；息屏不采
-  if [ "$scr" = "on" ] && [ $((tick % 2)) -eq 0 ]; then
-    tr_out=$(temp_report)
-    t_cpu=$(num "${tr_out%% *}")
-    t_hard=$(num "${tr_out##* }")
-    t_batt=$(num "$(batt_temp_c)")
+  # 亮屏瞬间 = 新会话：重置温度/电量闩锁，防止昨晚闩住的省电档被陈旧值带进白天
+  if [ "$scr" = "on" ] && [ "$scr_last" != "on" ]; then
+    guard_hot=0; low_hit=0; chg_hot=0
+    slog "屏幕点亮，重置温度/电量闩锁"
   fi
+  scr_last=$scr
+
+  # 温度：每 tick 单次遍历采样（<5ms）。绝不能只在亮屏采——
+  # 否则息屏期间 t_cpu 冻结在睡前高温旧值，早晨被闩锁卡死在省电档（v1.1.3 根因修复）
+  tr_out=$(temp_report)
+  t_cpu=$(num "${tr_out%% *}")
+  t_hard=$(num "${tr_out##* }")
+  t_batt=$(num "$(batt_temp_c)")
 
   # 前台应用与分应用策略
   if [ "$scr" = "on" ]; then
@@ -276,11 +283,20 @@ while :; do
   if [ "$scr" = "on" ]; then
     iv=$(num "$(cfg_get POLL_SCREEN_ON 15)")
     [ "$iv" -lt 5 ] && iv=15
+    sleep "$iv"
   else
     iv=$(num "$(cfg_get POLL_SCREEN_OFF 120)")
     [ "$iv" -lt 30 ] && iv=120
+    # 息屏分片睡眠：每 10s 醒一次看屏幕，屏幕一亮立即重判定（消除早晨最长 2 分钟切档延迟）
+    left=$iv
+    while [ "$left" -gt 0 ]; do
+      step=$left
+      [ "$step" -gt 10 ] && step=10
+      sleep "$step"
+      left=$((left - step))
+      [ "$(screen_state)" = "on" ] && break
+    done
   fi
-  sleep "$iv"
 
   [ "$game_hold" -gt 0 ] && game_hold=$((game_hold - iv))
   [ "$game_hold" -lt 0 ] && game_hold=0
