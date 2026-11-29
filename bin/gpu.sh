@@ -1,13 +1,7 @@
 #!/system/bin/sh
 # ==========================================================
 #  gpu.sh - GPU 限频（K70U / MT6989 / Mali-G720）
-#
-#  支持后端（依次尝试并回读校验）：
-#    A: devfreq max_freq
-#    B: gpufreqv2/fix_target_opp_index
-#    C: gpufreqv2/fix_target_freq
-#    D: MTK GED /sys/module/ged/parameters/gpu_cust_upbound_freq (kHz)
-#    E: 老 MTK /proc/gpufreq/gpufreq_opp_freq
+#  优化：快速解锁路径（未锁定时零写入）、移除阻塞式 sleep 1
 # ==========================================================
 MODDIR=${0%/*}
 export K70U_ROOT=$(dirname "$MODDIR")
@@ -21,9 +15,9 @@ GUI=$RUNDIR/gpu.state
 gpu_devfreq_dir() {
   for d in /sys/class/devfreq/*; do
     [ -d "$d" ] || continue
-    n=$(head -n 1 "$d/name" 2>/dev/null | tr -d '\r')
-    case "$(printf '%s %s' "${d##*/}" "$n" | tr 'A-Z' 'a-z')" in
-      *gpu*|*mali*) printf '%s' "$d"; return 0 ;;
+    IFS= read -r n < "$d/name" 2>/dev/null || n=''
+    case "${d##*/} $n" in
+      *[Gg][Pp][Uu]*|*[Mm][Aa][Ll][Ii]*) printf '%s' "$d"; return 0 ;;
     esac
   done
   return 1
@@ -58,8 +52,9 @@ gpu_cur_mhz() {
     [ -n "$v" ] && { printf '%s' $((v / 1000)); return 0; }
   fi
   d=$(gpu_devfreq_dir)
-  if [ -n "$d" ] && [ -f "$d/cur_freq" ]; then
-    h=$(head -n 1 "$d/cur_freq" 2>/dev/null | tr -d '\r')
+  if [ -n "$d" ] && [ -r "$d/cur_freq" ]; then
+    IFS= read -r h < "$d/cur_freq" 2>/dev/null || h=''
+    h=${h%%$'\r'*}
     case "$h" in
       ''|*[!0-9]*) ;;
       *) if [ "$h" -gt 100000 ]; then printf '%s' $((h / 1000000)); else printf '%s' "$h"; fi; return 0 ;;
@@ -91,26 +86,39 @@ opp_index_of() {
     { if ($1 + 0 == v + 0) { print NR - 1; exit } }'
 }
 
-# A: devfreq max_freq（已等于目标时直接返回，避免无意义 sleep 1）
+# A: devfreq max_freq（直接回读，无需 sleep 1 阻塞）
 gpu_lock_devfreq() {
   target_mhz=$1
   d=$(gpu_devfreq_dir)
   [ -n "$d" ] || return 1
   [ -f "$d/max_freq" ] || return 1
   hz=$((target_mhz * 1000000))
-  cur=$(head -n 1 "$d/max_freq" 2>/dev/null | tr -d '\r')
+  IFS= read -r cur < "$d/max_freq" 2>/dev/null || cur=''
+  cur=${cur%%$'\r'*}
   if [ "$cur" = "$hz" ]; then
     printf '%s' "devfreq:${d##*/}"
     return 0
   fi
   w "$d/max_freq" "$hz" || return 1
-  sleep 1
-  cur=$(head -n 1 "$d/max_freq" 2>/dev/null | tr -d '\r')
+  IFS= read -r cur < "$d/max_freq" 2>/dev/null || cur=''
+  cur=${cur%%$'\r'*}
   [ "$cur" = "$hz" ] && { printf '%s' "devfreq:${d##*/}"; return 0; }
   return 1
 }
 
-# B: gpufreqv2/fix_target_opp_index
+# B: MTK GED gpu_cust_upbound_freq (kHz)
+gpu_lock_ged() {
+  target_mhz=$1
+  [ -f "$GED_UPBOUND" ] || return 1
+  khz=$((target_mhz * 1000))
+  w "$GED_UPBOUND" "$khz" || return 1
+  IFS= read -r got < "$GED_UPBOUND" 2>/dev/null || got=''
+  got=${got%%$'\r'*}
+  [ "$got" = "$khz" ] && { printf '%s' "ged"; return 0; }
+  return 1
+}
+
+# C: gpufreqv2/fix_target_opp_index
 gpu_lock_v2() {
   target_mhz=$1
   tbl=$2
@@ -126,14 +134,13 @@ gpu_lock_v2() {
       printf '%s' "v2:$idx"; return 0
     fi
     w "$f" "$idx/$idx" || continue
-    sleep 1
     got=$(head -n 1 "$f" 2>/dev/null | grep -oE '[0-9]+/[0-9]+')
     [ "$got" = "$idx/$idx" ] && { printf '%s' "v2:$idx"; return 0; }
   done
   return 1
 }
 
-# C: gpufreqv2/fix_target_freq
+# D: gpufreqv2/fix_target_freq
 gpu_lock_v2_freq() {
   target_mhz=$1
   f="$GPUV2_DIR/fix_target_freq"
@@ -141,17 +148,6 @@ gpu_lock_v2_freq() {
   w "$f" "$target_mhz" || return 1
   printf '%s' "v2freq"
   return 0
-}
-
-# D: MTK GED gpu_cust_upbound_freq (kHz)
-gpu_lock_ged() {
-  target_mhz=$1
-  [ -f "$GED_UPBOUND" ] || return 1
-  khz=$((target_mhz * 1000))
-  w "$GED_UPBOUND" "$khz" || return 1
-  got=$(head -n 1 "$GED_UPBOUND" 2>/dev/null | tr -d '\r')
-  [ "$got" = "$khz" ] && { printf '%s' "ged"; return 0; }
-  return 1
 }
 
 # E: 老 MTK /proc/gpufreq/gpufreq_opp_freq（kHz）
@@ -165,6 +161,7 @@ gpu_lock_v1() {
 }
 
 gpu_release() {
+  [ -f "$GUI" ] || return 0
   ok=0
   if [ -f "$GPUV2_DIR/fix_target_opp_index" ]; then
     printf '%s\n' "-1/-1" > "$GPUV2_DIR/fix_target_opp_index" 2>/dev/null && ok=1
@@ -282,7 +279,11 @@ case "$CMD" in
     case "$m" in ''|*[!0-9]*) printf 'GPU: 百分比换算失败\n' ;; *) gpu_apply_max "$m" ;; esac
     ;;
   apply)   gpu_apply_profile "$2" ;;
-  release) gpu_release ;;
+  release)
+    # 手动 release 强制清理所有节点
+    printf 'manual\n' > "$GUI" 2>/dev/null
+    gpu_release
+    ;;
   *)
     printf 'GPU 限频\n'
     printf '  gpu.sh status          查看后端与 OPP 表\n'

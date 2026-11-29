@@ -33,6 +33,12 @@ slog "守护启动 pid=$$"
 
 # 前台应用：优先 dumpsys window（轻），失败退回 activity dump（重）
 fg_pkg() {
+  # 优先轻量 displays 查询，拿不到再退回完整 dump（降低每 15s 后台开销）
+  p=$(dmps window displays \
+    | grep -m1 -E 'mCurrentFocus|mFocusedApp' \
+    | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
+    | head -n 1 | cut -d/ -f1)
+  [ -n "$p" ] && { printf '%s' "$p"; return 0; }
   p=$(dmps window \
     | grep -m1 -E 'mCurrentFocus|mFocusedApp' \
     | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
@@ -172,6 +178,7 @@ chg_hot=0
 guard_hot=0
 low_hit=0
 scr_last=''
+force_reapply=0
 last_maint=0
 
 while :; do
@@ -189,6 +196,7 @@ while :; do
   # 亮屏瞬间 = 新会话：重置温度/电量闩锁，防止昨晚闩住的省电档被陈旧值带进白天
   if [ "$scr" = "on" ] && [ "$scr_last" != "on" ]; then
     guard_hot=0; low_hit=0; chg_hot=0
+    force_reapply=1
     slog "屏幕点亮，重置温度/电量闩锁"
   fi
   scr_last=$scr
@@ -276,7 +284,13 @@ while :; do
   if [ "$target" != "$last" ]; then
     slog "切档 ${last:-init} -> $target | screen=$scr batt=${cap}% chg=$chg cpu=${t_cpu}C battT=${t_batt}C fg=${fg:-none} hold=$game_hold"
     if sh "$CTL" apply "$target" >/dev/null 2>&1; then last=$target; fi
-  elif [ "$last" != "" ] && [ $((tick % REAP)) -eq 0 ]; then
+    force_reapply=0
+  elif [ "$last" != "" ] && [ "$force_reapply" = "1" ]; then
+    # 亮屏瞬间强制重刷一次：清理息屏期被系统覆盖的写入，代替息屏时的定期重刷
+    sh "$CTL" apply "$target" >/dev/null 2>&1
+    force_reapply=0
+    slog "亮屏重刷参数 $target"
+  elif [ "$last" != "" ] && [ "$scr" = "on" ] && [ $((tick % REAP)) -eq 0 ]; then
     sh "$CTL" apply "$target" >/dev/null 2>&1
   fi
 

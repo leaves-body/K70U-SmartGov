@@ -311,6 +311,54 @@ bypass_active() {
   return 1
 }
 
+# ===== PPM 第二道锁（MTK /proc/ppm，厂商调度顶不穿）=====
+PPM_MAX=/proc/ppm/policy/hard_userlimit_max_cpu_freq
+PPM_MIN=/proc/ppm/policy/hard_userlimit_min_cpu_freq
+PPM_EN=/proc/ppm/enabled
+
+ppm_set_max() {
+  # $1=policy_id $2=freq_khz
+  [ -f "$PPM_MAX" ] || return 0
+  printf '%s %s\n' "$1" "$2" > "$PPM_MAX" 2>/dev/null
+}
+
+ppm_clear_max() {
+  [ -f "$PPM_MAX" ] || return 0
+  # 写 -1 表示不限制（MTK PPM 通用语义）
+  printf '%s %s\n' "$1" -1 > "$PPM_MAX" 2>/dev/null
+}
+
+ppm_backup() {
+  [ -f "$PPM_MAX" ] || return 0
+  [ -f "$RUNDIR/ppm.saved" ] && return 0
+  cat "$PPM_MAX" 2>/dev/null > "$RUNDIR/ppm.saved"
+}
+
+ppm_restore() {
+  [ -f "$RUNDIR/ppm.saved" ] || return 0
+  while IFS= read -r line; do
+    printf '%s\n' "$line" > "$PPM_MAX" 2>/dev/null
+  done < "$RUNDIR/ppm.saved"
+  rm -f "$RUNDIR/ppm.saved"
+}
+
+# ===== 冲突检测：安装时查其他限频/调度模块 =====
+check_conflicts() {
+  for d in /data/adb/modules/*/ /data/adb/modules_update/*/; do
+    [ -f "$d/module.prop" ] || continue
+    id=$(grep -m1 '^id=' "$d/module.prop" 2>/dev/null | cut -d= -f2)
+    case "$id" in
+      k70u_smartgov|soc_freqcap) continue ;;
+      *freq*|*cap*|*governor*|*sched*|*thermal*|*power*|*scene*|*fpsgo*)
+        [ -f "$d/disable" ] || [ -f "$d/remove" ] && continue
+        printf '%s' "$id"
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
 # dumpsys 带 5s 超时：防止 binder 卡死拖住守护进程（自动切档失灵隐患）
 dmps() {
   if command -v timeout >/dev/null 2>&1; then
@@ -321,6 +369,10 @@ dmps() {
 }
 
 screen_state() {
+  # 任一背光节点 > 0 即亮屏（不再被单个 0 值节点骗到）；
+  # 全部为 0 时用 dumpsys power 的 mWakefulness 二次确认——
+  # OLED/HyperOS 背光节点存在瞬时误报 0，直接判息屏会锁死省电档、跳过游戏识别
+  saw_zero=0
   for f in /sys/class/backlight/panel0-backlight/brightness \
            /sys/class/backlight/panel0-backlight/actual_brightness \
            /sys/class/leds/lcd-backlight/brightness \
@@ -331,7 +383,7 @@ screen_state() {
     b=${b%%$'\r'*}
     case "$b" in
       ''|*[!0-9]*) continue ;;
-      0) printf 'off'; return 0 ;;
+      0) saw_zero=1 ;;
       *) printf 'on'; return 0 ;;
     esac
   done
@@ -339,7 +391,7 @@ screen_state() {
   case "$s" in
     *Awake*) printf 'on' ;;
     *Asleep*|*Dozing*) printf 'off' ;;
-    *) printf 'on' ;;
+    *) [ "$saw_zero" = "1" ] && printf 'off' || printf 'on' ;;
   esac
 }
 

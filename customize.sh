@@ -4,7 +4,7 @@
 RUNDIR=/data/adb/k70u_smartgov
 
 ui_print "------------------------------------------"
-ui_print " K70U 智能省电流畅调度  v1.1.3"
+ui_print " K70U 智能省电流畅调度  v2.0"
 ui_print " 适配: rothko / MT6989 / 天玑 9300+"
 ui_print "------------------------------------------"
 
@@ -28,6 +28,21 @@ else
   ui_print " ! 模块仍会安装，但运行脚本将自动跳过所有改动"
   ui_print "   （不会写入任何内核节点，安全）"
 fi
+
+# ---- 冲突检测（来自 Soc智能限频 的安全机制）----
+for _d in /data/adb/modules/*/ /data/adb/modules_update/*/; do
+  [ -f "$_d/module.prop" ] || continue
+  _id=$(grep -m1 '^id=' "$_d/module.prop" 2>/dev/null | cut -d= -f2)
+  case "$_id" in k70u_smartgov|soc_freqcap) continue ;; esac
+  case "$_id" in
+    *freq*|*cap*|*governor*|*sched*|*scene*)
+      if [ ! -f "$_d/disable" ] && [ ! -f "$_d/remove" ]; then
+        ui_print "  ⚠ 检测到同类模块: $_id"
+        ui_print "  同时改 CPU 频率可能冲突，建议先卸载其中一个"
+      fi
+      ;;
+  esac
+done
 ui_print " Android API: ${API:-unknown} / KernelSU: ${KSU_VER:-unknown}"
 
 # 运行数据放模块目录外，升级不丢用户配置，并自动补全新增配置项
@@ -73,6 +88,13 @@ else
       mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
       ui_print " 游戏识别列表已合并新版 ${addn} 个包（含无畏契约）"
     fi
+  fi
+  # v2.0 迁移：旧默认 POWERSAVE_UP_RATE_US=8000 拖慢升频导致掉帧，改为 0（不限速）
+  if grep -q '^POWERSAVE_UP_RATE_US=8000' "$RUNDIR/config.cfg" 2>/dev/null; then
+    grep -v '^POWERSAVE_UP_RATE_US=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null
+    printf 'POWERSAVE_UP_RATE_US=0\n' >> "$RUNDIR/config.cfg.tmp"
+    mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+    ui_print " 升频限速已迁移 8000 -> 0（减少掉帧）"
   fi
 fi
 chmod 0644 "$RUNDIR/config.cfg" 2>/dev/null

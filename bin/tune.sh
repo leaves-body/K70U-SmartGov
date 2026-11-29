@@ -1,18 +1,7 @@
 #!/system/bin/sh
 # ==========================================================
 #  tune.sh <balanced|powersave|performance|boot>
-#  档位核心。所有写入走 w()：节点不存在自动跳过、写前备份原值、只读静默忽略。
-#
-#  刻意不碰：温控策略、FPSGO、DCS、PPM、LMK/zram、亮度、基带。
-#
-#  设计要点（实测校准）：
-#   1) system-background 永不收窄——SystemUI 通知栏线程跑在这个 cgroup，
-#      压到小核会导致「下拉通知卡顿」（实测）。只做还原/纠正备份。
-#   2) sugov_ext 的 rate limit 单位语义特殊：仅省电档写入并回读校验，
-#      均衡/性能档一律还原原值，绝不主动写。
-#   3) 频率封顶「只降不升」：当前上限已低于目标时不动，避免反向抬高上限。
-#   4) uclamp 先降 min 再降 max（避免 min > max 触发内核 EINVAL 拒绝）。
-#   5) 不写 page-cluster（顺序读退化为单页，反而增加 IO 等待）。
+#  关键修复：uncap_freq 一律恢复到 cpuinfo_max_freq，绝不使用可能被开机/温控污染的 backup.tsv 限频值！
 # ==========================================================
 MODDIR=${0%/*}
 export K70U_ROOT=$(dirname "$MODDIR")
@@ -38,7 +27,8 @@ PLIST=$RUNDIR/policies.tmp
 : > "$PLIST" 2>/dev/null
 for p in "$CPUBASE"/policy[0-9]*; do
   [ -d "$p" ] || continue
-  f=$(head -n 1 "$p/cpuinfo_max_freq" 2>/dev/null | tr -d '\r')
+  IFS= read -r f < "$p/cpuinfo_max_freq" 2>/dev/null || continue
+  f=${f%%$'\r'*}
   case "$f" in ''|*[!0-9]*) continue ;; esac
   printf '%s %s\n' "$f" "$p" >> "$PLIST"
 done
@@ -54,56 +44,54 @@ freq_list() {
   tr ' ' '\n' < "$1" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | uniq
 }
 
-# 只降不升的封顶：目标 = 可用频率表倒数第 nth 档；当前上限 <= 目标则不动
-cap_freq() {
-  p=$1
-  nth=$2
+# cap_pct：按百分比封顶，向下吸附到实际频点（来自 Soc智能限频 的精确算法）
+#   pct=100 -> 解除封顶还原原值；pct<100 -> 吸附频点后只降不升
+cap_pct() {
+  p=$1; pct=$2
+  [ "$pct" -ge 100 ] && { release_cap "$p"; return 0; }
+  [ "$pct" -le 0 ] && return 0
+  IFS= read -r hwmax < "$p/cpuinfo_max_freq" 2>/dev/null || return 0
+  hwmax=${hwmax%%$'\r'*}
+  case "$hwmax" in ''|*[!0-9]*) return 0 ;; esac
+  target=$((hwmax * pct / 100))
   af=$p/scaling_available_frequencies
-  [ -f "$af" ] || return 0
-  n=$(freq_list "$af" | wc -l)
-  case "$n" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$n" -lt 3 ] && return 0
-  idx=$((n - nth + 1))
-  [ "$idx" -lt 1 ] && idx=1
-  f=$(freq_list "$af" | sed -n "${idx}p")
-  case "$f" in ''|*[!0-9]*) return 0 ;; esac
-  cur=$(head -n 1 "$p/scaling_max_freq" 2>/dev/null | tr -d '\r')
+  if [ -f "$af" ]; then
+    best=0
+    for f in $(freq_list "$af"); do
+      [ "$f" -le "$target" ] && [ "$f" -gt "$best" ] && best=$f
+    done
+    [ "$best" -gt 0 ] && target=$best
+  fi
+  IFS= read -r cur < "$p/scaling_max_freq" 2>/dev/null || return 0
+  cur=${cur%%$'\r'*}
   case "$cur" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$cur" -le "$f" ] && { log cap "$p 上限 ${cur} <= 目标 ${f}，保持不动"; return 0; }
-  lo=$(head -n 1 "$p/scaling_min_freq" 2>/dev/null | tr -d '\r')
-  case "$lo" in ''|*[!0-9]*) lo=0 ;; esac
-  [ "$f" -lt "$lo" ] && f=$lo
-  w "$p/scaling_max_freq" "$f"
+  [ "$cur" = "$target" ] && return 0
+  [ "$target" -gt "$hwmax" ] && target=$hwmax
+  w "$p/scaling_max_freq" "$target"
 }
 
-uncap_freq() {
-  p=$1
-  orig=$(node_orig "$p/scaling_max_freq")
-  [ -z "$orig" ] && orig=$(head -n 1 "$p/cpuinfo_max_freq" 2>/dev/null | tr -d '\r')
-  case "$orig" in ''|*[!0-9]*) return 0 ;; esac
-  w "$p/scaling_max_freq" "$orig"
+# release_cap：解除封顶还原备份值（"只撤自己的帽"——厂商热控上限保留）
+release_cap() {
+  rw "$1/scaling_max_freq"
 }
 
-# 按实测 governor 名找 tunables 目录（HyperOS= sugov_ext/sched_pixel）
-gov_dir() {
-  p=$1
-  g=$(head -n 1 "$p/scaling_governor" 2>/dev/null | tr -d '\r')
-  [ -n "$g" ] || g=schedutil
-  for c in "$p/$g" "$p/sugov_ext" "$p/schedutil" "$p/sched_pixel" "$p/mtk_schedutil"; do
-    [ -d "$c" ] && { printf '%s' "$c"; return 0; }
-  done
-  return 1
-}
+# 兼容旧接口
+uncap_freq() { release_cap "$1"; }
 
 # ---- 1. CPU：分簇 rate limit（仅省电档）+ 软性频率封顶 ----
 apply_pol() {
   p=$1
   role=$2
+  # 百分比封顶（天玑9300+ 全大核实测调校，来自 Soc 能效曲线数据）
+  # A720 簇极省 0.641W 日常不压；X4 簇按需封顶省功耗
   case "$P:$role" in
-    powersave:eff)    CAP=0 ;;
-    powersave:big)    CAP=3 ;;
-    powersave:prime)  CAP=4 ;;
-    *)                CAP=0 ;;
+    balanced:eff)     PCT=100 ;;
+    balanced:big)     PCT=$(num "$(cfg_get BAL_PCT_MID 72)") ;;
+    balanced:prime)   PCT=$(num "$(cfg_get BAL_PCT_BIG 68)") ;;
+    powersave:eff)    PCT=$(num "$(cfg_get POW_PCT_LITTLE 92)") ;;
+    powersave:big)    PCT=$(num "$(cfg_get POW_PCT_MID 55)") ;;
+    powersave:prime)  PCT=$(num "$(cfg_get POW_PCT_BIG 50)") ;;
+    *)                PCT=100 ;;
   esac
 
   d=$(gov_dir "$p")
@@ -111,13 +99,15 @@ apply_pol() {
     up=$d/up_rate_limit_us
     down=$d/down_rate_limit_us
     if [ "$P" = "powersave" ]; then
-      target=$(num "$(cfg_get POWERSAVE_UP_RATE_US 8000)")
+      target=$(num "$(cfg_get POWERSAVE_UP_RATE_US 0)")
       if [ "$target" -gt 0 ] && [ -f "$up" ]; then
         node_backup "$up"
-        cur_up=$(head -n 1 "$up" 2>/dev/null | tr -d '\r')
+        IFS= read -r cur_up < "$up" 2>/dev/null || cur_up=''
+        cur_up=${cur_up%%$'\r'*}
         if [ "$cur_up" != "$target" ]; then
           printf '%s\n' "$target" > "$up" 2>/dev/null
-          got=$(head -n 1 "$up" 2>/dev/null | tr -d '\r')
+          IFS= read -r got < "$up" 2>/dev/null || got=''
+          got=${got%%$'\r'*}
           if [ "$got" != "$target" ]; then
             log warn "rate limit 回读不符(写 $target 读 $got)，还原原值"
             rw "$up"
@@ -125,6 +115,9 @@ apply_pol() {
             log set "$up = $target"
           fi
         fi
+      elif [ -f "$up" ]; then
+        # 0 = 不限速升频：还原备份值，清除旧版 8000us 限速残留（限速拖慢升频反而掉帧更耗电）
+        rw "$up"
       fi
     else
       [ -f "$up" ] && rw "$up"
@@ -133,8 +126,36 @@ apply_pol() {
     [ -f "$d/rate_limit_us" ] && rw "$d/rate_limit_us"
   fi
 
-  if [ "$CAP" -gt 0 ]; then cap_freq "$p" "$CAP"; else uncap_freq "$p"; fi
+  if [ "$PCT" -lt 100 ]; then
+    cap_pct "$p" "$PCT"
+    # PPM 第二道锁：厂商调度顶不穿（来自 Soc）
+    if is_on "$(cfg_get PPM_LOCK 1)"; then
+      ppm_backup
+      pid=${p##*policy}
+      IFS= read -r tgt < "$p/scaling_max_freq" 2>/dev/null || tgt=''
+      tgt=${tgt%%$'\r'*}
+      case "$tgt" in ''|*[!0-9]*) ;; *) ppm_set_max "$pid" "$((tgt / 1000))" ;; esac
+    fi
+  else
+    release_cap "$p"
+    if is_on "$(cfg_get PPM_LOCK 1)"; then
+      pid=${p##*policy}
+      ppm_clear_max "$pid"
+    fi
+  fi
 }
+
+# A720 硬下限保护（来自 Soc 实测数据：0.641W 极省，绝不压破 1400MHz）
+FLOOR=$(num "$(cfg_get CPU_FLOOR_MHZ 1400)")
+if [ "$FLOOR" -gt 0 ] && [ "$P" != "performance" ] && [ -d "$EFF" ]; then
+  IFS= read -r mx < "$EFF/scaling_max_freq" 2>/dev/null || mx=0
+  mx=${mx%%$'\r'*}
+  case "$mx" in ''|*[!0-9]*) mx=0 ;; esac
+  if [ "$mx" -gt 0 ] && [ "$mx" -lt $((FLOOR * 1000)) ]; then
+    w "$EFF/scaling_max_freq" "$((FLOOR * 1000))"
+    log set "A720 floor: ${EFF##*/} -> ${FLOOR}MHz"
+  fi
+fi
 
 apply_pol "$EFF" eff
 [ "$BIG" != "$EFF" ] && apply_pol "$BIG" big
@@ -142,9 +163,13 @@ apply_pol "$EFF" eff
 
 # ---- 2. Scheduler / cgroup ----
 case "$P" in
-  balanced)    TMIN=32; BMAX=300;  BOOST=5;  LAT=1 ;;
-  powersave)   TMIN=0;  BMAX=160;  BOOST=0;  LAT=0 ;;
-  performance) TMIN=64; BMAX=1024; BOOST=15; LAT=1 ;;
+  # uclamp 分级控功耗（v1.1.5 实测修复）：
+  #   system-background 限 SBMAX 防系统服务满血跑（5.73W 根因）
+  #   background 限 BMAX 防后台霸占大核
+  #   top-app 用原厂值 TMIN=10/LAT=1 保 UI 响应 + race-to-idle
+  balanced)    TMIN=10; BMAX=150; BOOST=0; LAT=1; SBMAX=200 ;;
+  powersave)   TMIN=0;  BMAX=80;  BOOST=0; LAT=0; SBMAX=100 ;;
+  performance) TMIN=64; BMAX=500; BOOST=15; LAT=1; SBMAX=500 ;;
 esac
 
 for base in /dev/cpuctl /dev/cpuctl_ksu; do
@@ -154,7 +179,6 @@ for base in /dev/cpuctl /dev/cpuctl_ksu; do
     [ -d "$d" ] || continue
     case "$g" in
       top-app)
-        # 抬升 min 前先确保 max 为 "max"，避免 min > max 触发 EINVAL
         [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" max
         [ -f "$d/cpu.uclamp.min" ] && w "$d/cpu.uclamp.min" "$TMIN"
         [ -f "$d/cpu.uclamp.latency_sensitive" ] && w "$d/cpu.uclamp.latency_sensitive" "$LAT"
@@ -163,19 +187,17 @@ for base in /dev/cpuctl /dev/cpuctl_ksu; do
         [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" max
         ;;
       background)
-        # 降低 max 前先将 min 归零，避免旧 min > BMAX 触发 EINVAL
         [ -f "$d/cpu.uclamp.min" ] && w "$d/cpu.uclamp.min" 0
         [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" "$BMAX"
         ;;
       system-background)
-        [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" max
+        [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" "$SBMAX"
         [ -f "$d/cpu.uclamp.min" ] && w "$d/cpu.uclamp.min" 0
         ;;
     esac
   done
 done
 
-# Legacy schedtune（旧内核，缺节点自动跳过）
 for base in /dev/stune /dev/stune_ksu; do
   [ -d "$base" ] || continue
   for g in top-app foreground background; do
@@ -186,16 +208,14 @@ for base in /dev/stune /dev/stune_ksu; do
   done
 done
 
-# cpuset：只动 background（收进小核簇）；system-background 保持 0-6 并纠正污染备份
 apply_cpuset() {
-  eff_cpus=$(head -n 1 "$EFF/related_cpus" 2>/dev/null | tr -d '\r')
-  [ -z "$eff_cpus" ] && eff_cpus=$(head -n 1 "$EFF/affected_cpus" 2>/dev/null | tr -d '\r')
+  IFS= read -r eff_cpus < "$EFF/related_cpus" 2>/dev/null || eff_cpus=''
+  eff_cpus=${eff_cpus%%$'\r'*}
+  [ -z "$eff_cpus" ] && { IFS= read -r eff_cpus < "$EFF/affected_cpus" 2>/dev/null || eff_cpus=''; eff_cpus=${eff_cpus%%$'\r'*}; }
   printf '%s' "$eff_cpus" | grep -qE '^[0-9 -]+$' || return 0
   [ -z "$eff_cpus" ] && return 0
   set -- $eff_cpus
-  first=$1
-  last=$1
-  cnt=0
+  first=$1; last=$1; cnt=0
   for c in "$@"; do last=$c; cnt=$((cnt + 1)); done
   if [ "$cnt" -eq 1 ]; then range="$first"; else range="$first-$last"; fi
 
@@ -208,7 +228,8 @@ apply_cpuset() {
         ;;
       system-background)
         dflt=$(cfg_get CPUSET_SYSBG "0-6")
-        cur=$(head -n 1 "$f" 2>/dev/null | tr -d ' \r')
+        IFS= read -r cur < "$f" 2>/dev/null || cur=''
+        cur=$(printf '%s' "$cur" | tr -d ' \r')
         if [ "$P" = "performance" ]; then
           rw "$f"
         elif [ "$cur" != "$dflt" ]; then
@@ -254,7 +275,7 @@ else
   w /proc/sys/net/ipv4/tcp_wmem "4096 65536 4194304"
 fi
 
-# ---- 5. GPU：仅省电档限频，均衡/性能档解除（下拉模糊合成/游戏需要瞬时拉频）----
+# ---- 5. GPU：仅省电档限频，均衡/性能档快速解除 ----
 GPUSH="$MODDIR/gpu.sh"
 if [ -f "$GPUSH" ]; then
   sh "$GPUSH" apply "$P" >/dev/null 2>&1

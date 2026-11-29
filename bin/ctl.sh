@@ -186,7 +186,7 @@ do_telemetry() {
   [ -f "$BAK" ] && bak_n=$(wc -l < "$BAK" 2>/dev/null)
 
   printf '{'
-  printf '"version":"1.1.3",'
+  printf '"version":"2.0",'
   printf '"enabled":%s,' "$enabled"
   printf '"profile":"%s",' "$(json_esc "$prof")"
   printf '"locked":"%s",' "$(json_esc "$lock")"
@@ -226,7 +226,7 @@ do_status() {
   byp_txt='未开启'
   bypass_active && byp_txt='旁路供电生效中'
   printf '==========================================\n'
-  printf ' K70U 智能省电流畅调度  v1.1.3\n'
+  printf ' K70U 智能省电流畅调度  v2.0\n'
   printf '==========================================\n'
   printf ' 机型      : %s\n' "$dev"
   printf ' 模块状态  : %s\n' "$enabled"
@@ -479,7 +479,7 @@ case "$CMD" in
     ;;
 
   *)
-    printf 'K70U 智能省电流畅调度 v1.1.3\n'
+    printf 'K70U 智能省电流畅调度 v2.0\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'
