@@ -44,9 +44,14 @@
   .topbar{position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:10px;
           padding:max(11px,env(safe-area-inset-top)) 14px 11px;
           background:var(--hdr);border-bottom:1px solid var(--line)}
-  .logo{width:34px;height:34px;flex:none;border-radius:11px;
-        background:linear-gradient(135deg,var(--accent),#7a5cff);color:#fff;
-        display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px}
+  .logo{width:36px;height:36px;flex:none;border-radius:12px;overflow:hidden;
+        background:linear-gradient(145deg,#3277f6,#5b5cee 52%,#8b5cf6);
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),0 3px 10px rgba(75,82,220,.2)}
+  .logo svg{display:block;width:100%;height:100%}
+  .logo .lg-frame,.logo .lg-pin{fill:none;stroke:#fff;stroke-linecap:round;stroke-linejoin:round}
+  .logo .lg-frame{stroke-width:1.5;opacity:.24}
+  .logo .lg-pin{stroke-width:1.6;opacity:.48}
+  .logo .lg-flow{fill:none;stroke:#fff;stroke-width:4.8;stroke-linecap:round;stroke-linejoin:round}
   .tt{flex:1;min-width:0}
   .tt b{display:block;font-size:15.5px;font-weight:700;line-height:1.25}
   .tt span{display:block;font-size:11px;color:var(--sub);white-space:nowrap;
@@ -80,9 +85,15 @@
   .mode-card .eyebrow{font-size:10.5px;letter-spacing:2px;text-transform:uppercase;opacity:.82;font-weight:700}
   .mode-card .big{font-size:27px;font-weight:800;line-height:1.2;margin:5px 0 3px}
   .mode-card .sub{font-size:12px;opacity:.9;margin-bottom:15px}
-  .mode-card .glyph{position:absolute;right:-18px;top:-18px;width:120px;height:120px;
-        border-radius:34px;background:rgba(255,255,255,.12);transform:rotate(18deg);
-        display:flex;align-items:center;justify-content:center;font-size:46px;font-weight:800;opacity:.5}
+  .mode-card .glyph{position:absolute;right:12px;top:12px;width:96px;height:96px;
+        color:#fff;opacity:.18;pointer-events:none}
+  .mode-card .glyph svg{display:block;width:100%;height:100%}
+  .mode-card .glyph .lg-frame,.mode-card .glyph .lg-pin{fill:none;stroke:currentColor;
+        stroke-linecap:round;stroke-linejoin:round}
+  .mode-card .glyph .lg-frame{stroke-width:1.5;opacity:.55}
+  .mode-card .glyph .lg-pin{stroke-width:1.6;opacity:.75}
+  .mode-card .glyph .lg-flow{fill:none;stroke:currentColor;stroke-width:4.8;
+        stroke-linecap:round;stroke-linejoin:round}
   .chips{display:flex;flex-wrap:wrap;gap:7px}
   .chip{padding:5px 11px;border-radius:999px;font-size:11px;font-weight:600;
         background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.22)}
@@ -258,9 +269,17 @@
 <body>
 
 <header class="topbar">
-  <div class="logo">SG</div>
+  <div class="logo" role="img" aria-label="K70U SmartGov">
+    <svg viewBox="0 0 48 48" aria-hidden="true">
+      <rect class="lg-frame" x="8" y="8" width="32" height="32" rx="10"/>
+      <path class="lg-pin" d="M18 5.5V8M24 5.5V8M30 5.5V8M18 40V42.5M24 40V42.5M30 40V42.5M5.5 18H8M5.5 24H8M5.5 30H8M40 18H42.5M40 24H42.5M40 30H42.5"/>
+      <path class="lg-flow" d="M34 13H22A6 6 0 0 0 22 25H26A6 6 0 0 1 26 37H14"/>
+      <circle cx="34" cy="13" r="2.35" fill="#8df4ff"/>
+      <circle cx="14" cy="37" r="2.35" fill="#e4d8ff"/>
+    </svg>
+  </div>
   <div class="tt">
-    <b>K70U SmartGov <span style="font-size:10px;font-weight:600;color:var(--accent)">v2.0</span></b>
+    <b>K70U SmartGov <span style="font-size:10px;font-weight:600;color:var(--accent)">v2.0.7</span></b>
     <span id="hdrSub">天玑 9300+ · 实时遥测 · 分应用调度 · 全参数可还原</span>
   </div>
   <div class="pill" id="heroBadge"><i class="dot"></i>读取中…</div>
@@ -275,7 +294,15 @@
 <!-- ==================== 状态 ==================== -->
 <main class="page on" id="pg-status">
   <div class="mode-card">
-    <div class="glyph">SG</div>
+    <div class="glyph" aria-hidden="true">
+      <svg viewBox="0 0 48 48">
+        <rect class="lg-frame" x="8" y="8" width="32" height="32" rx="10"/>
+        <path class="lg-pin" d="M18 5.5V8M24 5.5V8M30 5.5V8M18 40V42.5M24 40V42.5M30 40V42.5M5.5 18H8M5.5 24H8M5.5 30H8M40 18H42.5M40 24H42.5M40 30H42.5"/>
+        <path class="lg-flow" d="M34 13H22A6 6 0 0 0 22 25H26A6 6 0 0 1 26 37H14"/>
+        <circle cx="34" cy="13" r="2.35" fill="currentColor"/>
+        <circle cx="14" cy="37" r="2.35" fill="currentColor"/>
+      </svg>
+    </div>
     <div class="eyebrow">CURRENT MODE</div>
     <div class="big" id="bigMode">—</div>
     <div class="sub" id="bigSub">正在读取运行状态…</div>
@@ -444,6 +471,7 @@
       <button class="primary" id="bLogRefresh">刷新</button>
       <button class="ghost" id="bLogCopy">复制</button>
       <button class="ghost" id="bLogClear">清屏</button>
+      <button class="ghost" id="bLogSave">保存日志</button>
       <label class="auto"><input type="checkbox" id="logAuto">自动刷新 5s</label>
     </div>
     <pre class="logview" id="logView"><span class="ph">点「刷新」加载日志。
@@ -544,7 +572,7 @@
     </div>
     <pre class="term" id="out">点上方按钮查看输出。</pre>
     <div style="margin-top:10px">
-      <span class="tag">v2.0</span>
+      <span class="tag">v2.0.7</span>
       <span class="tag">作者：酷安@神策ovo</span>
       <span class="tag">KernelSU / Magisk / APatch</span>
       <span class="tag">rothko / 天玑 9300+</span>
@@ -960,6 +988,19 @@ document.getElementById('bLogClear').onclick = function () {
   el.classList.add('ph');
 };
 document.getElementById('bLogCopy').onclick = function () { copyText(document.getElementById('logView').textContent || ''); };
+document.getElementById('bLogSave').onclick = function () {
+  if (!bridgeOK) { toast('无 WebUI 执行权限，请用终端执行：' + CTL + 'dumplog'); return; }
+  toast('正在导出诊断日志…');
+  exec(CTL + 'dumplog', { timeout: 30000 }).then(function (r) {
+    var out = (r.stdout || '').trim();
+    if (out.indexOf('已导出') >= 0) {
+      toast('已保存到手机存储，发给作者即可分析');
+      logWrite(out + '\n\n（诊断包含：模块日志+场景日志+状态+配置+温度+频率+进程，直接把这个文件发给作者）');
+    } else {
+      toast('导出失败：' + (out || '未知错误'));
+    }
+  }).catch(function (e) { toast('导出失败：' + (e.message || e)); });
+};
 document.getElementById('logAuto').onchange = function () {
   if (logTimer) { clearInterval(logTimer); logTimer = null; }
   if (this.checked) { logTimer = setInterval(loadLog, 5000); toast('自动刷新已开启'); }

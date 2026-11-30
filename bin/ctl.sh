@@ -186,7 +186,7 @@ do_telemetry() {
   [ -f "$BAK" ] && bak_n=$(wc -l < "$BAK" 2>/dev/null)
 
   printf '{'
-  printf '"version":"2.0",'
+  printf '"version":"2.0.7",'
   printf '"enabled":%s,' "$enabled"
   printf '"profile":"%s",' "$(json_esc "$prof")"
   printf '"locked":"%s",' "$(json_esc "$lock")"
@@ -226,7 +226,7 @@ do_status() {
   byp_txt='未开启'
   bypass_active && byp_txt='旁路供电生效中'
   printf '==========================================\n'
-  printf ' K70U 智能省电流畅调度  v2.0\n'
+  printf ' K70U 智能省电流畅调度  v2.0.7\n'
   printf '==========================================\n'
   printf ' 机型      : %s\n' "$dev"
   printf ' 模块状态  : %s\n' "$enabled"
@@ -471,6 +471,69 @@ case "$CMD" in
     printf '模块已启用\n'
     ;;
 
+  dumplog)
+    # 一键导出诊断日志：日志+状态+配置+温度+频率+进程 打包成单文件，方便发给作者分析
+    out=/sdcard/Download/K70U-SmartGov-诊断-$(date +%Y%m%d-%H%M%S).log
+    if ! mkdir -p /sdcard/Download 2>/dev/null || ! touch "$out" 2>/dev/null; then
+      out=/data/local/tmp/K70U-SmartGov-诊断-$(date +%Y%m%d-%H%M%S).log
+    fi
+    {
+      echo "==================== K70U SmartGov 诊断日志 ===================="
+      echo "导出时间: $(date '+%Y-%m-%d %H:%M:%S')  开机: $(cat /proc/uptime 2>/dev/null | cut -d' ' -f1)s"
+      echo "----------------------- module.prop -----------------------"
+      cat "$K70U_ROOT/module.prop" 2>/dev/null
+      echo
+      echo "----------------------- 当前状态 -----------------------"
+      sh "$CTL" status 2>/dev/null
+      echo
+      echo "----------------------- 配置 config.cfg -----------------------"
+      cat "$RUNDIR/config.cfg" 2>/dev/null
+      echo
+      echo "----------------------- 分应用策略 -----------------------"
+      cat "$APPCFG" 2>/dev/null
+      echo "----------------------- 温度传感器（全量，排查隐藏高温） -----------------------"
+      for z in /sys/class/thermal/thermal_zone*; do
+        [ -r "$z/temp" ] || continue
+        printf '%-28s %s\n' "$(cat "$z/type" 2>/dev/null)" "$(cat "$z/temp" 2>/dev/null)"
+      done 2>/dev/null
+      echo
+      echo "----------------------- CPU 频率/governor -----------------------"
+      for p in /sys/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$p" ] || continue
+        printf '%s cur=%s min=%s max=%s gov=%s\n' "${p##*/}" \
+          "$(cat "$p/scaling_cur_freq" 2>/dev/null)" \
+          "$(cat "$p/scaling_min_freq" 2>/dev/null)" \
+          "$(cat "$p/scaling_max_freq" 2>/dev/null)" \
+          "$(cat "$p/scaling_governor" 2>/dev/null)"
+      done 2>/dev/null
+      echo
+      echo "----------------------- uclamp / PPM（限频来源定位） -----------------------"
+      for cg in /dev/cpuctl/*/cpu.uclamp.max; do
+        [ -f "$cg" ] || continue
+        d=$(dirname "$cg")
+        echo "${d}: max=$(cat "$cg" 2>/dev/null) min=$(cat "$d/cpu.uclamp.min" 2>/dev/null)"
+      done 2>/dev/null
+      echo "PPM max: $(cat /proc/ppm/policy/hard_userlimit_max_cpu_freq 2>/dev/null || echo n/a)"
+      echo
+      echo "----------------------- 内存/Swap（排查交换抖动） -----------------------"
+      grep -E 'MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree|Cached|Dirty' /proc/meminfo 2>/dev/null
+      echo
+      echo "----------------------- CPU 占用 TOP15 -----------------------"
+      top -b -n 1 -o %CPU -s 15 2>/dev/null | head -25 || ps -A -o PID,PCPU,NAME 2>/dev/null | sort -k2 -rn | head -16
+      echo
+      echo "----------------------- 电池 -----------------------"
+      cat /sys/class/power_supply/battery/capacity /sys/class/power_supply/battery/status /sys/class/power_supply/battery/temp 2>/dev/null
+      echo
+      echo "==================== 模块日志（近200条） ===================="
+      tail -n 200 "$LOG" 2>/dev/null
+      echo
+      echo "==================== 场景日志（近200条） ===================="
+      tail -n 200 "$SLOG" 2>/dev/null
+    } > "$out" 2>&1
+    chmod 644 "$out" 2>/dev/null
+    printf '已导出: %s\n' "$out"
+    ;;
+
   log)
     case "$ARG" in
       scene) tail -n 60 "$SLOG" 2>/dev/null ;;
@@ -479,7 +542,7 @@ case "$CMD" in
     ;;
 
   *)
-    printf 'K70U 智能省电流畅调度 v2.0\n'
+    printf 'K70U 智能省电流畅调度 v2.0.7\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'
@@ -498,6 +561,7 @@ case "$CMD" in
     printf '  restore             还原全部改动\n'
     printf '  enable|disable      启用/停用模块\n'
     printf '  log [scene|module]  查看日志\n'
+    printf '  dumplog             导出诊断日志到 /sdcard/Download（发给作者分析）\n'
     ;;
 esac
 exit 0

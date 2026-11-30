@@ -230,6 +230,14 @@ gpu_apply_profile() {
       g=$(num "$(cfg_get GPU_GAME_MAX_MHZ 0)")
       if [ "$g" -gt 0 ]; then gpu_apply_max "$g"; else gpu_release; fi
       ;;
+    balanced)
+      # v2.0.7 均衡档 GPU 限频 85%：75% 会让键盘弹字/动画掉帧，85% 流畅且仍省电
+      pct=$(num "$(cfg_get GPU_BALANCED_PCT 85)")
+      [ "$pct" -le 0 ] && { gpu_release; return 0; }
+      m=$(pct_to_mhz "$pct")
+      case "$m" in ''|*[!0-9]*) gpu_release; return 0 ;; esac
+      gpu_apply_max "$m"
+      ;;
     powersave)
       pct=$(num "$(cfg_get GPU_POWERSAVE_PCT 55)")
       [ "$pct" -le 0 ] && { gpu_release; return 0; }

@@ -25,6 +25,6 @@ fi
 
 rm -f "$RUNDIR/backup.tsv" "$RUNDIR/settings.bak" "$RUNDIR/scened.pid" \
       "$RUNDIR/disabled" "$RUNDIR/boot_count" "$RUNDIR/refresh.stamp" \
-      "$RUNDIR/gpu.state" "$RUNDIR/bypass.state" 2>/dev/null
+      "$RUNDIR/gpu.state" "$RUNDIR/bypass.state" "$RUNDIR/ppm.saved" 2>/dev/null
 echo "[$(date '+%m-%d %H:%M:%S')] [uninstall] 已还原全部改动" >> "$RUNDIR/log/module.log" 2>/dev/null
 exit 0

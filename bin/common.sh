@@ -193,10 +193,25 @@ restore_settings() {
 restore_all() {
   if [ -f "$BAK" ]; then
     while IFS='|' read -r n v; do
-      [ -n "$n" ] && [ -f "$n" ] && printf '%s\n' "$v" > "$n" 2>/dev/null
+      [ -n "$n" ] && [ -f "$n" ] || continue
+      case "$n" in
+        */input_suspend)
+          # 充电节点永远还原为「允许充电」，绝不能把备份里的 1（断充）写回去
+          printf '0\n' > "$n" 2>/dev/null
+          ;;
+        */charging_enabled|*/en_power_path)
+          printf '1\n' > "$n" 2>/dev/null
+          ;;
+        *)
+          printf '%s\n' "$v" > "$n" 2>/dev/null
+          ;;
+      esac
     done < "$BAK"
     rm -f "$BAK" 2>/dev/null
   fi
+  # PPM 硬锁必须显式还原：ppm_set_max 不经过 w()/backup.tsv，
+  # 不调 ppm_restore 会把限频永久留在内核里（v2.0.5 修复）
+  ppm_restore
   rm -f "$BYPASS_STATE" 2>/dev/null
   restore_settings
   log info "全部内核节点与系统设置已还原"
@@ -291,7 +306,9 @@ bypass_set() {
       if [ "$want" = "on" ]; then
         w "$n" 1 && printf 'on|%s\n' "$n" > "$BYPASS_STATE" 2>/dev/null
       else
-        rw "$n" || w "$n" 0
+        # 恢复充电：显式写 0（input_suspend=0 即恢复充电）。
+        # 绝不能用 rw 从备份还原——备份可能记录到旁路开启时的 1，还原会重新断充。
+        w "$n" 0
         rm -f "$BYPASS_STATE" 2>/dev/null
       fi
       ;;
@@ -299,7 +316,8 @@ bypass_set() {
       if [ "$want" = "on" ]; then
         w "$n" 0 && printf 'on|%s\n' "$n" > "$BYPASS_STATE" 2>/dev/null
       else
-        rw "$n" || w "$n" 1
+        # 恢复充电：显式写 1（charging_enabled/en_power_path=1 即允许充电）
+        w "$n" 1
         rm -f "$BYPASS_STATE" 2>/dev/null
       fi
       ;;

@@ -83,11 +83,13 @@ apply_pol() {
   p=$1
   role=$2
   # 百分比封顶（天玑9300+ 全大核实测调校，来自 Soc 能效曲线数据）
-  # A720 簇极省 0.641W 日常不压；X4 簇按需封顶省功耗
+  # v2.0.7 流畅度回调：v2.0.6 封顶太狠（BIG 55%/PRI 50%），打字键盘都卡——
+  # 输入弹字、自动补全都是突发负载，1.5GHz 吃不住。回调到中间值：
+  # 比 v2.0.5 省电（仍收 8-35%），比 v2.0.6 流畅（多留 300-500MHz 余量）。
   case "$P:$role" in
-    balanced:eff)     PCT=100 ;;
-    balanced:big)     PCT=$(num "$(cfg_get BAL_PCT_MID 72)") ;;
-    balanced:prime)   PCT=$(num "$(cfg_get BAL_PCT_BIG 68)") ;;
+    balanced:eff)     PCT=$(num "$(cfg_get BAL_PCT_LITTLE 92)") ;;
+    balanced:big)     PCT=$(num "$(cfg_get BAL_PCT_MID 65)") ;;
+    balanced:prime)   PCT=$(num "$(cfg_get BAL_PCT_BIG 60)") ;;
     powersave:eff)    PCT=$(num "$(cfg_get POW_PCT_LITTLE 92)") ;;
     powersave:big)    PCT=$(num "$(cfg_get POW_PCT_MID 55)") ;;
     powersave:prime)  PCT=$(num "$(cfg_get POW_PCT_BIG 50)") ;;
@@ -145,7 +147,13 @@ apply_pol() {
   fi
 }
 
+apply_pol "$EFF" eff
+[ "$BIG" != "$EFF" ] && apply_pol "$BIG" big
+[ "$PRI" != "$BIG" ] && [ "$PRI" != "$EFF" ] && apply_pol "$PRI" prime
+
 # A720 硬下限保护（来自 Soc 实测数据：0.641W 极省，绝不压破 1400MHz）
+# v2.0.5 修复：必须在 apply_pol 之后执行——旧版放在前面会被 cap_pct 写入的
+# 更低值覆盖，地板形同虚设（改 POW_PCT_LITTLE<70 必触发）
 FLOOR=$(num "$(cfg_get CPU_FLOOR_MHZ 1400)")
 if [ "$FLOOR" -gt 0 ] && [ "$P" != "performance" ] && [ -d "$EFF" ]; then
   IFS= read -r mx < "$EFF/scaling_max_freq" 2>/dev/null || mx=0
@@ -154,20 +162,23 @@ if [ "$FLOOR" -gt 0 ] && [ "$P" != "performance" ] && [ -d "$EFF" ]; then
   if [ "$mx" -gt 0 ] && [ "$mx" -lt $((FLOOR * 1000)) ]; then
     w "$EFF/scaling_max_freq" "$((FLOOR * 1000))"
     log set "A720 floor: ${EFF##*/} -> ${FLOOR}MHz"
+    # 同步 PPM 锁到地板值，防止 PPM 用旧的更低值继续压频
+    if is_on "$(cfg_get PPM_LOCK 1)"; then
+      pid=${EFF##*policy}
+      ppm_set_max "$pid" "$FLOOR"
+    fi
   fi
 fi
 
-apply_pol "$EFF" eff
-[ "$BIG" != "$EFF" ] && apply_pol "$BIG" big
-[ "$PRI" != "$BIG" ] && [ "$PRI" != "$EFF" ] && apply_pol "$PRI" prime
-
 # ---- 2. Scheduler / cgroup ----
 case "$P" in
-  # uclamp 分级控功耗（v1.1.5 实测修复）：
-  #   system-background 限 SBMAX 防系统服务满血跑（5.73W 根因）
+  # uclamp 分级控功耗（v2.0.7 流畅度回调）：
+  #   system-background 限 SBMAX 防系统服务满血跑
   #   background 限 BMAX 防后台霸占大核
-  #   top-app 用原厂值 TMIN=10/LAT=1 保 UI 响应 + race-to-idle
-  balanced)    TMIN=10; BMAX=150; BOOST=0; LAT=1; SBMAX=200 ;;
+  #   top-app 用 TMIN/LAT=1 保 UI 响应 + race-to-idle
+  #   v2.0.7: TMIN 10->28——打字键盘卡的主因，uclamp.min=10 让调度器
+  #   觉得前台"不需要性能"，弹字/补全都拿不到足够算力。28 保证输入秒响应。
+  balanced)    TMIN=28; BMAX=130; BOOST=0; LAT=1; SBMAX=180 ;;
   powersave)   TMIN=0;  BMAX=80;  BOOST=0; LAT=0; SBMAX=100 ;;
   performance) TMIN=64; BMAX=500; BOOST=15; LAT=1; SBMAX=500 ;;
 esac

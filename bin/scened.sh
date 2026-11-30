@@ -20,7 +20,7 @@ if [ -f "$PIDF" ]; then
   fi
 fi
 echo $$ > "$PIDF" 2>/dev/null
-trap 'bypass_active && bypass_set off >/dev/null 2>&1; rm -f "$PIDF" 2>/dev/null; exit 0' TERM INT HUP
+trap '[ "${bypass_own:-0}" = "1" ] && bypass_set off >/dev/null 2>&1; rm -f "$PIDF" 2>/dev/null; exit 0' TERM INT HUP
 
 # --- 等 framework（late_start 拉起）---
 i=0
@@ -83,20 +83,49 @@ is_charging() {
 # decide 直接写全局 TARGET
 decide() {
   TARGET=balanced
+  REASON=auto
   locked=$(cfg_get PROFILE auto)
   case "$locked" in
-    balanced|powersave|performance) TARGET=$locked; return 0 ;;
+    balanced|powersave|performance) TARGET=$locked; REASON=locked; return 0 ;;
   esac
 
-  # 1) 绝对温度兜底（全量传感器）
-  hard=$(num "$(cfg_get HARD_THERMAL_C 80)")
-  if [ "$hard" -gt 0 ] && [ "$t_hard" -ge "$hard" ]; then TARGET=powersave; return 0; fi
+  # 1a) 真安全兜底（全量传感器 100°C，防烧，无回差）——正常永远打不到，
+  #     PA/充电IC 误报（80-90°C）不再能触发降档
+  allh=$(num "$(cfg_get HARD_THERMAL_ALL_C 100)")
+  if [ "$allh" -gt 0 ] && [ "$t_hard" -ge "$allh" ]; then TARGET=powersave; REASON=hotall; return 0; fi
+
+  # 1b) CPU 口径硬温控（带 3°C 回差防抖）
+  #     根因修复（v2.0.2）：旧版拿 t_hard（全量传感器，含 5G modem PA/充电IC）跟 80°C 比——
+  #     PA 在 5G 下常年 80°C+，导致亮屏后每 tick 被拍回省电（切不回均衡）、
+  #     卡省电档任务拖长平均功耗反升。现在只看 CPU/SoC/GPU 口径（t_cpu）。
+  #     游戏中放宽到 HARD_THERMAL_GAME_C + 退出后 60s 宽限（防阈值跳变误触发）
+  hard=$(num "$(cfg_get HARD_THERMAL_C 85)")
+  if [ "$game_hold" -gt 0 ]; then
+    gh_cool=4
+    gh=$(num "$(cfg_get HARD_THERMAL_GAME_C 90)")
+    [ "$gh" -gt 0 ] && hard=$gh
+  elif [ "${gh_cool:-0}" -gt 0 ]; then
+    gh_cool=$((gh_cool - 1))
+    gh=$(num "$(cfg_get HARD_THERMAL_GAME_C 90)")
+    [ "$gh" -gt 0 ] && hard=$gh
+  fi
+  if [ "$hard" -gt 0 ]; then
+    if [ "$t_cpu" -ge "$hard" ]; then
+      hard_hot=1
+    elif [ "$t_cpu" -le $((hard - 3)) ]; then
+      hard_hot=0
+gh_cool=0
+    fi
+    if [ "${hard_hot:-0}" = "1" ]; then TARGET=powersave; REASON=hot; return 0; fi
+  else
+    hard_hot=0
+  fi
 
   # 2) 游戏/性能应用（含粘滞期）
-  if [ "$scr" = "on" ] && [ "$game_hold" -gt 0 ]; then TARGET=performance; return 0; fi
+  if [ "$scr" = "on" ] && [ "$game_hold" -gt 0 ]; then TARGET=performance; REASON=game; return 0; fi
 
   # 3) CPU 温度保护（带 3°C 回差防抖，杜绝阈值附近反复切档导致帧率乱跳）
-  #    & 充电电池温控保护（带 4°C 回差防抖，防充电发热反复切档）
+  #    & 充电电池温控保护（带 2°C 回差防抖）
   guard=$(num "$(cfg_get THERMAL_GUARD_C 72)")
   if [ "$guard" -gt 0 ]; then
     if [ "$t_cpu" -ge "$guard" ]; then
@@ -104,19 +133,19 @@ decide() {
     elif [ "$t_cpu" -le $((guard - 3)) ]; then
       guard_hot=0
     fi
-    if [ "${guard_hot:-0}" = "1" ]; then TARGET=powersave; return 0; fi
+    if [ "${guard_hot:-0}" = "1" ]; then TARGET=powersave; REASON=heat; return 0; fi
   else
     guard_hot=0
   fi
 
-  cth=$(num "$(cfg_get CHG_THERMAL_C 42)")
+  cth=$(num "$(cfg_get CHG_THERMAL_C 46)")
   if [ "$cth" -gt 0 ] && is_charging "$chg"; then
     if [ "$t_batt" -ge "$cth" ]; then
       chg_hot=1
-    elif [ "$t_batt" -le $((cth - 4)) ]; then
+    elif [ "$t_batt" -le $((cth - 2)) ]; then
       chg_hot=0
     fi
-    if [ "${chg_hot:-0}" = "1" ]; then TARGET=powersave; return 0; fi
+    if [ "${chg_hot:-0}" = "1" ]; then TARGET=powersave; REASON=chgheat; return 0; fi
   else
     chg_hot=0
   fi
@@ -124,7 +153,7 @@ decide() {
   # 4) 分应用显式策略（省电/均衡）
   if [ "$scr" = "on" ] && [ -n "$fg_rule" ]; then
     case "$fg_rule" in
-      powersave|balanced) TARGET=$fg_rule; return 0 ;;
+      powersave|balanced) TARGET=$fg_rule; REASON=app; return 0 ;;
     esac
   fi
 
@@ -135,6 +164,7 @@ decide() {
       balanced|powersave|performance) TARGET=$cp ;;
       *) TARGET=balanced ;;
     esac
+    REASON=charge
     return 0
   fi
 
@@ -146,19 +176,20 @@ decide() {
     elif [ "$cap" -ge $((low + 3)) ]; then
       low_hit=0
     fi
-    if [ "${low_hit:-0}" = "1" ]; then TARGET=powersave; return 0; fi
+    if [ "${low_hit:-0}" = "1" ]; then TARGET=powersave; REASON=lowbatt; return 0; fi
   else
     low_hit=0
   fi
 
   # 7) 息屏 / 夜间
   if [ "$scr" = "off" ] && is_on "$(cfg_get SCREEN_OFF_POWERSAVE 1)"; then
-    TARGET=powersave; return 0
+    TARGET=powersave; REASON=screen; return 0
   fi
   if is_on "$(cfg_get NIGHT_ENABLE 1)" && in_night_window; then
-    TARGET=powersave; return 0
+    TARGET=powersave; REASON=night; return 0
   fi
   TARGET=balanced
+  REASON=normal
 }
 
 GSTICK=$(num "$(cfg_get GAME_STICKY_S 120)")
@@ -178,16 +209,22 @@ chg_hot=0
 guard_hot=0
 low_hit=0
 scr_last=''
+hard_hot=0
+REASON=auto
 force_reapply=0
 last_maint=0
+bypass_own=0
 
 while :; do
   [ -f "$RUNDIR/disabled" ] && {
-    bypass_active && bypass_set off >/dev/null 2>&1
+    [ "${bypass_own:-0}" = "1" ] && bypass_set off >/dev/null 2>&1
     slog "模块停用，守护退出"
     rm -f "$PIDF"
     exit 0
   }
+
+  # 每轮重读配置：WebUI/ctl.sh 改配置后立即生效，不再残留旧的 BYPASS_CHG 等值
+  cfg_load
 
   scr=$(screen_state)
   cap=$(num "$(battery_cap)")
@@ -195,7 +232,7 @@ while :; do
 
   # 亮屏瞬间 = 新会话：重置温度/电量闩锁，防止昨晚闩住的省电档被陈旧值带进白天
   if [ "$scr" = "on" ] && [ "$scr_last" != "on" ]; then
-    guard_hot=0; low_hit=0; chg_hot=0
+    guard_hot=0; low_hit=0; chg_hot=0; hard_hot=0
     force_reapply=1
     slog "屏幕点亮，重置温度/电量闩锁"
   fi
@@ -225,21 +262,38 @@ while :; do
   target=$TARGET
 
   # 旁路供电联动：仅在开启 BYPASS_CHG=1、亮屏、充电中、性能/游戏态且电量处于安全区间时启用
+  # v2.0.4 安全修复：BYPASS_CHG=0 时【绝不】写充电节点。
+  # 旧版会反复写 input_suspend=0，与充电驱动/其它充电模块抢节点，导致断续充电。
   if is_on "$(cfg_get BYPASS_CHG 0)"; then
     bmin=$(num "$(cfg_get BYPASS_MIN_BATT 20)")
     bmax=$(num "$(cfg_get BYPASS_MAX_BATT 95)")
     if [ "$scr" = "on" ] && [ "$target" = "performance" ] && is_charging "$chg" && \
        [ "$cap" -ge "$bmin" ] && [ "$cap" -le "$bmax" ]; then
       if ! bypass_active; then
-        bypass_set on >/dev/null 2>&1 && slog "旁路供电已开启 (batt=${cap}% fg=${fg:-none})"
+        bypass_set on >/dev/null 2>&1 && {
+          bypass_own=1
+          slog "旁路供电已开启 (batt=${cap}% fg=${fg:-none})"
+        }
       fi
     else
       if bypass_active; then
-        bypass_set off >/dev/null 2>&1 && slog "旁路供电已关闭，恢复充电 (batt=${cap}%)"
+        bypass_set off >/dev/null 2>&1 && {
+          bypass_own=0
+          slog "旁路供电已关闭，恢复充电 (batt=${cap}%)"
+        }
       fi
     fi
   elif bypass_active; then
-    bypass_set off >/dev/null 2>&1
+    # 旁路已关但状态残留：仅当本会话亲自开过旁路才恢复充电一次；
+    # 否则只清状态文件，不动充电节点（避免与其它充电模块打架）。
+    if [ "${bypass_own:-0}" = "1" ]; then
+      bypass_set off >/dev/null 2>&1 && {
+        bypass_own=0
+        slog "旁路供电已关闭，恢复充电 (batt=${cap}%)"
+      }
+    else
+      rm -f "$BYPASS_STATE" 2>/dev/null
+    fi
   fi
 
   # 息屏轻量 Doze 维护（可选，冷却 7200s）
@@ -277,12 +331,13 @@ while :; do
       printf 'game_hold=%s\n' "$game_hold"
       printf 'bypass=%s\n' "$byp"
       printf 'locked=%s\n' "$(cfg_get PROFILE auto)"
+      printf 'reason=%s\n' "${REASON:-auto}"
       printf 'updated=%s\n' "$(date '+%m-%d %H:%M:%S')"
     } > "$SCENE.tmp" 2>/dev/null && mv -f "$SCENE.tmp" "$SCENE"
   fi
 
   if [ "$target" != "$last" ]; then
-    slog "切档 ${last:-init} -> $target | screen=$scr batt=${cap}% chg=$chg cpu=${t_cpu}C battT=${t_batt}C fg=${fg:-none} hold=$game_hold"
+    slog "切档 ${last:-init} -> $target($REASON) | screen=$scr batt=${cap}% chg=$chg cpu=${t_cpu}C hardT=${t_hard}C battT=${t_batt}C fg=${fg:-none} hold=$game_hold"
     if sh "$CTL" apply "$target" >/dev/null 2>&1; then last=$target; fi
     force_reapply=0
   elif [ "$last" != "" ] && [ "$force_reapply" = "1" ]; then

@@ -4,7 +4,7 @@
 RUNDIR=/data/adb/k70u_smartgov
 
 ui_print "------------------------------------------"
-ui_print " K70U 智能省电流畅调度  v2.0"
+ui_print " K70U 智能省电流畅调度  v2.0.7"
 ui_print " 适配: rothko / MT6989 / 天玑 9300+"
 ui_print "------------------------------------------"
 
@@ -35,10 +35,14 @@ for _d in /data/adb/modules/*/ /data/adb/modules_update/*/; do
   _id=$(grep -m1 '^id=' "$_d/module.prop" 2>/dev/null | cut -d= -f2)
   case "$_id" in k70u_smartgov|soc_freqcap) continue ;; esac
   case "$_id" in
-    *freq*|*cap*|*governor*|*sched*|*scene*)
+    *freq*|*cap*|*governor*|*sched*|*scene*|*zencore*)
       if [ ! -f "$_d/disable" ] && [ ! -f "$_d/remove" ]; then
         ui_print "  ⚠ 检测到同类模块: $_id"
-        ui_print "  同时改 CPU 频率可能冲突，建议先卸载其中一个"
+        ui_print "  同时改 CPU/uclamp/cpuset 可能冲突"
+        case "$_id" in
+          *zencore*) ui_print "  ZenCore 请在 WebUI 关闭「后台 CPU 限流」，保留冻结即可" ;;
+          *) ui_print "  建议先卸载其中一个" ;;
+        esac
       fi
       ;;
   esac
@@ -65,6 +69,45 @@ else
     esac
   done < "$MODPATH/config.cfg"
   ui_print " 保留已有配置（升级同步新增 ${added} 项默认参数）"
+  # 温控阈值迁移：旧版默认值 -> v2.0.3 与「满血充电」等充电模块协同值
+  # （升级保留旧配置时会把旧阈值带过来，导致修复失效，必须显式迁移）
+  for _kv in "CHG_THERMAL_C=42:46" "HARD_THERMAL_C=80:85" "HARD_THERMAL_GAME_C=86:90"; do
+    _k=${_kv%%=*}; _pair=${_kv#*=}; _old=${_pair%%:*}; _new=${_pair##*:}
+    _cur=$(grep -m1 "^${_k}=" "$RUNDIR/config.cfg" 2>/dev/null | cut -d= -f2 | tr -d '\r')
+    if [ "$_cur" = "$_old" ]; then
+      grep -v "^${_k}=" "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null
+      printf '%s=%s\n' "$_k" "$_new" >> "$RUNDIR/config.cfg.tmp"
+      mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+      ui_print " 温控阈值迁移: ${_k} ${_old} -> ${_new}"
+    fi
+  done
+  if ! grep -q '^HARD_THERMAL_ALL_C=' "$RUNDIR/config.cfg" 2>/dev/null; then
+    printf 'HARD_THERMAL_ALL_C=100\n' >> "$RUNDIR/config.cfg"
+    ui_print " 新增全量传感器安全兜底 HARD_THERMAL_ALL_C=100"
+  fi
+  # v2.0.6 均衡档功耗迁移：旧默认值封顶太松（日常实测 5.2W），显式迁移收紧
+  # v2.0.7 回调：v2.0.6 又太狠打字卡，迁移 v2.0.6 的值到流畅/省电平衡点
+  for _kv in "BAL_PCT_BIG=68:60" "BAL_PCT_MID=72:65" "BAL_PCT_LITTLE=100:92" \
+             "BAL_PCT_BIG=50:60" "BAL_PCT_MID=55:65" "BAL_PCT_LITTLE=85:92"; do
+    _k=${_kv%%=*}; _pair=${_kv#*=}; _old=${_pair%%:*}; _new=${_pair##*:}
+    _cur=$(grep -m1 "^${_k}=" "$RUNDIR/config.cfg" 2>/dev/null | cut -d= -f2 | tr -d '\r')
+    if [ "$_cur" = "$_old" ]; then
+      grep -v "^${_k}=" "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null
+      printf '%s=%s\n' "$_k" "$_new" >> "$RUNDIR/config.cfg.tmp"
+      mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+      ui_print " 均衡档封顶迁移: ${_k} ${_old} -> ${_new}"
+    fi
+  done
+  if ! grep -q '^GPU_BALANCED_PCT=' "$RUNDIR/config.cfg" 2>/dev/null; then
+    printf 'GPU_BALANCED_PCT=85\n' >> "$RUNDIR/config.cfg"
+    ui_print " 新增均衡档 GPU 限频 GPU_BALANCED_PCT=85"
+  fi
+  # v2.0.7: 75% 导致键盘弹字掉帧，迁移到 85%
+  _cur=$(grep -m1 '^GPU_BALANCED_PCT=' "$RUNDIR/config.cfg" 2>/dev/null | cut -d= -f2 | tr -d '\r')
+  if [ "$_cur" = "75" ]; then
+    sed -i 's/^GPU_BALANCED_PCT=75$/GPU_BALANCED_PCT=85/' "$RUNDIR/config.cfg" 2>/dev/null
+    ui_print " 均衡档 GPU 限频迁移: 75 -> 85"
+  fi
   # GAME_PKGS 升级合并：把新版默认游戏包（如无畏契约 com.tencent.tmgp.codev）补进现有列表
   newpk=$(grep -m1 '^GAME_PKGS=' "$MODPATH/config.cfg" 2>/dev/null | cut -d= -f2- | tr -d '\r')
   curpk=$(grep -m1 '^GAME_PKGS=' "$RUNDIR/config.cfg" 2>/dev/null | cut -d= -f2- | tr -d '\r')
@@ -89,7 +132,7 @@ else
       ui_print " 游戏识别列表已合并新版 ${addn} 个包（含无畏契约）"
     fi
   fi
-  # v2.0 迁移：旧默认 POWERSAVE_UP_RATE_US=8000 拖慢升频导致掉帧，改为 0（不限速）
+  # v2.0.3 迁移：旧默认 POWERSAVE_UP_RATE_US=8000 拖慢升频导致掉帧，改为 0（不限速）
   if grep -q '^POWERSAVE_UP_RATE_US=8000' "$RUNDIR/config.cfg" 2>/dev/null; then
     grep -v '^POWERSAVE_UP_RATE_US=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null
     printf 'POWERSAVE_UP_RATE_US=0\n' >> "$RUNDIR/config.cfg.tmp"
