@@ -4,7 +4,7 @@
 RUNDIR=/data/adb/k70u_smartgov
 
 ui_print "------------------------------------------"
-ui_print " K70U 智能省电流畅调度  v2.0.12"
+ui_print " K70U 智能省电流畅调度  v2.0.13"
 ui_print " 适配: rothko / MT6989 / 天玑 9300+"
 ui_print "------------------------------------------"
 
@@ -141,6 +141,12 @@ else
   fi
 fi
 chmod 0644 "$RUNDIR/config.cfg" 2>/dev/null
+# v2.0.13: disable legacy forced game refresh-rate takeover (caused OEM refresh policy conflicts).
+if grep -q '^GAME_UNLOCK_120=1$' "$RUNDIR/config.cfg" 2>/dev/null; then
+  grep -v '^GAME_UNLOCK_120=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null && \
+    printf 'GAME_UNLOCK_120=0\n' >> "$RUNDIR/config.cfg.tmp" && \
+    mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+fi
 [ -f "$RUNDIR/app_profiles.cfg" ] || printf '# K70U SmartGov 分应用档位配置 (包名=performance|balanced|powersave)\n' > "$RUNDIR/app_profiles.cfg" 2>/dev/null
 chmod 0644 "$RUNDIR/app_profiles.cfg" 2>/dev/null
 # 保留 scaling_max_freq 原始快照，供退出限频时恢复；不再升级时主动丢弃。

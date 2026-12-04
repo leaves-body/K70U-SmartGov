@@ -136,69 +136,28 @@ sf_find_mode_idx() {
 }
 
 apply_game_120() {
+  # v2.0.13: 不再接管游戏刷新率，也不调用未验证的 SurfaceFlinger Binder 事务。
+  # 清理旧版可能留下的锁定，并将刷新率控制权交还 HyperOS。
   p=$1
-  [ -f "$RUNDIR/disabled" ] && return 0
-  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
-
-  # 仅正常性能游戏档锁 120Hz；进入热稳帧档时交还刷新率控制权给 OEM。
-  if [ "$p" = "performance" ] && is_on "$(cfg_get GAME_UNLOCK_120 1)"; then
-    ghz=$(num "$(cfg_get GAME_REFRESH_HZ 120)")
-    [ "$ghz" -lt 60 ] && ghz=120
-    [ "$ghz" -gt 144 ] && ghz=144
-
-    setg system min_refresh_rate "$ghz"
-    setg system peak_refresh_rate "$ghz"
-    setg secure user_refresh_rate "$ghz"
-    setg secure miui_refresh_rate "$ghz"
-    setg system POWER_PERFORMANCE_MODE_OPEN 1
-
-    # 默认不干预 Joyose：它可能承载 OEM 游戏/热管理策略。仅用户显式开启时才抑制。
-    if is_on "$(cfg_get GAME_SUPPRESS_JOYOSE 0)"; then
-      if [ ! -f "$RUNDIR/joyose.suppressed" ] || pgrep -f com.xiaomi.joyose >/dev/null 2>&1; then
-        cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND ignore >/dev/null 2>&1
-        cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1
-        am force-stop com.xiaomi.joyose >/dev/null 2>&1
-        touch "$RUNDIR/joyose.suppressed" 2>/dev/null
-      fi
-    elif [ -f "$RUNDIR/joyose.suppressed" ]; then
-      cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
-      cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
-      rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+  prev_gf=$(head -n 1 "$GAME_FPS_STAMP" 2>/dev/null | tr -d '\r\n')
+  if [ "$prev_gf" = "performance" ] || [ -f "$RUNDIR/sf.locked" ]; then
+    if [ -f "$RUNDIR/sf.locked" ]; then
+      service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1
+      rm -f "$RUNDIR/sf.locked" 2>/dev/null
     fi
-
-    # SurfaceFlinger 1035 硬件刷新率锁（对抗 PowerKeeper 暗切 60Hz）
-    sf_idx=$(sf_find_mode_idx "$ghz")
-    case "$sf_idx" in
-      ''|*[!0-9]*) ;;
-      *)
-        service call SurfaceFlinger 1035 i32 "$sf_idx" >/dev/null 2>&1 && printf '%s
-' "$sf_idx" > "$RUNDIR/sf.locked" 2>/dev/null
-        ;;
-    esac
-    printf 'performance' > "$GAME_FPS_STAMP" 2>/dev/null
-  else
-    prev_gf=$(head -n 1 "$GAME_FPS_STAMP" 2>/dev/null | tr -d '
-')
-    if [ "$prev_gf" = "performance" ] || [ -f "$RUNDIR/sf.locked" ] || [ -f "$RUNDIR/joyose.suppressed" ]; then
-      if [ -f "$RUNDIR/sf.locked" ]; then
-        service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1
-        rm -f "$RUNDIR/sf.locked" 2>/dev/null
-      fi
-      restore_setting_key system min_refresh_rate
-      restore_setting_key system peak_refresh_rate
-      restore_setting_key system POWER_PERFORMANCE_MODE_OPEN
-      if ! is_on "$(cfg_get REFRESH_ENABLE 0)" || [ "$p" != "powersave" ]; then
-        restore_setting_key secure user_refresh_rate
-        restore_setting_key secure miui_refresh_rate
-      fi
-      if [ -f "$RUNDIR/joyose.suppressed" ]; then
-        cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
-        cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
-        rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
-      fi
-      rm -f "$GAME_FPS_STAMP" 2>/dev/null
-    fi
+    restore_setting_key system min_refresh_rate
+    restore_setting_key system peak_refresh_rate
+    restore_setting_key system POWER_PERFORMANCE_MODE_OPEN
+    restore_setting_key secure user_refresh_rate
+    restore_setting_key secure miui_refresh_rate
+    rm -f "$GAME_FPS_STAMP" 2>/dev/null
   fi
+  if [ -f "$RUNDIR/joyose.suppressed" ]; then
+    cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
+    cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+    rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+  fi
+  return 0
 }
 
 do_settings() {
@@ -270,7 +229,7 @@ do_telemetry() {
     gc=$(grep -m1 'GPU.*OPP' /proc/gpufreqv2/gpufreq_status 2>/dev/null | grep -oE 'Freq:[[:space:]]*[0-9]+' | grep -oE '[0-9]+')
     [ -n "$gc" ] && gpu_cur=$((gc / 1000))
   fi
-  # v2.0.12：动态参考频率（失败退回 1300，避免遥测百分比失真）
+  # v2.0.13：动态参考频率（失败退回 1300，避免遥测百分比失真）
   gpu_ref=0
   [ -f "$GPUSH" ] && gpu_ref=$(num "$(sh "$GPUSH" ref 2>/dev/null | head -n 1)")
   [ "$gpu_ref" -le 0 ] && gpu_ref=1300
@@ -333,7 +292,7 @@ do_status() {
     *)    locknote="已锁定 $lock —— 游戏自动切档在此状态下不生效" ;;
   esac
   printf '==========================================\n'
-  printf ' K70U 智能省电流畅调度  v2.0.12\n'
+  printf ' K70U 智能省电流畅调度  v2.0.13\n'
   printf '==========================================\n'
   printf ' 机型      : %s\n' "$dev"
   printf ' 模块状态  : %s\n' "$enabled"
@@ -515,8 +474,12 @@ case "$CMD" in
     if [ -z "$key" ] || [ -z "$val" ]; then
       printf '用法: ctl.sh set KEY VALUE\n'
     else
-      cfg_set "$key" "$val"
-      printf '%s=%s 已保存\n' "$key" "$val"
+      if cfg_set "$key" "$val"; then
+        printf 'OK %s=%s\n' "$key" "$val"
+      else
+        printf 'ERROR 配置写入失败: %s\n' "$key" >&2
+        exit 1
+      fi
     fi
     ;;
 
@@ -525,10 +488,14 @@ case "$CMD" in
     ;;
 
   reload)
-    daemon_stop
+    daemon_stop || exit 1
     sleep 1
-    daemon_start
-    printf '配置已重载，场景守护已重启\n'
+    if daemon_start; then
+      printf 'OK 配置已重载，场景守护已重启\n'
+    else
+      printf 'ERROR 场景守护启动失败\n' >&2
+      exit 1
+    fi
     ;;
 
   daemon-start)
@@ -643,7 +610,7 @@ case "$CMD" in
     ;;
 
   *)
-    printf 'K70U 智能省电流畅调度 v2.0.12\n'
+    printf 'K70U 智能省电流畅调度 v2.0.13\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'

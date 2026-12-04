@@ -1125,22 +1125,52 @@ document.getElementById('bSaveAll').onclick = function () {
   saveCfgKeys(keys.map(function (k) { return [k, now[k]]; }), '设置');
 };
 document.getElementById('bDiscard').onclick = function () { fillForm(); toast('已放弃修改'); };
+function execChecked(cmd, opts) {
+  return exec(cmd, opts).then(function (r) {
+    if (!r || (r.errno !== undefined && Number(r.errno) !== 0) || (r.code !== undefined && Number(r.code) !== 0)) {
+      throw new Error((r && (r.stderr || r.stdout)) || ('命令执行失败：' + cmd));
+    }
+    return r;
+  });
+}
+function parseConfigOutput(output) {
+  var parsed = {};
+  lines(output).forEach(function (line) {
+    var m = line.match(/^\s*([A-Z][A-Z0-9_]*)=(.*)$/);
+    if (m) parsed[m[1]] = m[2].trim();
+  });
+  return parsed;
+}
 function saveCfgKeys(pairs, label) {
-  if (!bridgeOK) { toast('无 WebUI 执行权限'); return; }
+  if (!bridgeOK) { toast('无 Root 执行权限，未保存'); return; }
   var h = document.getElementById('cfgHint');
   if (h) { h.textContent = '保存中…'; h.style.color = 'var(--warn)'; }
   var chain = Promise.resolve();
-  pairs.forEach(function (p) { chain = chain.then(function () { return exec(CTL + 'set ' + p[0] + ' ' + p[1]); }); });
-  chain.then(function () { return exec(CTL + 'reload', { timeout: 15000 }); }).then(function () {
-    pairs.forEach(function (p) { cfgMap[p[0]] = p[1]; });
-    cfgSnap = formValues();
-    refreshDirty();
-    if (h) { h.textContent = '已生效'; h.style.color = 'var(--ok)'; }
-    toast(label + '已保存并生效');
+  pairs.forEach(function (pair) {
+    chain = chain.then(function () {
+      return execChecked(CTL + 'set ' + pair[0] + ' ' + pair[1]);
+    });
+  });
+  chain.then(function () {
+    return execChecked(CTL + 'reload', { timeout: 20000 });
+  }).then(function () {
+    return execChecked(CTL + 'config').then(function (r) {
+      var actual = parseConfigOutput(r.stdout || '');
+      pairs.forEach(function (pair) {
+        if (actual[pair[0]] !== String(pair[1])) {
+          throw new Error('配置回读不一致：' + pair[0] + '（期望 ' + pair[1] + '，实际 ' + (actual[pair[0]] === undefined ? '缺失' : actual[pair[0]]) + '）');
+        }
+      });
+      cfgMap = actual;
+    });
+  }).then(function () {
+    fillForm();
+    if (h) { h.textContent = '已保存并验证'; h.style.color = 'var(--ok)'; }
+    toast(label + '已保存，配置回读验证通过');
     loadStatus();
   }).catch(function (e) {
-    if (h) { h.textContent = '保存失败'; h.style.color = 'var(--danger)'; }
-    toast('保存失败：' + e.message);
+    if (h) { h.textContent = '保存失败，未确认生效'; h.style.color = 'var(--danger)'; }
+    toast('保存失败：' + (e && e.message ? e.message : String(e)));
     loadCfgPage();
   });
 }

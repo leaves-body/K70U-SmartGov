@@ -60,20 +60,53 @@ cfg_get() {
 
 cfg_set() {
   k=$1
+  raw=${2-}
   case "$k" in
     PROFILE|SCENE_ENABLE|NIGHT_ENABLE|NIGHT_START|NIGHT_END|LOW_BATTERY|CHARGE_PROFILE|SCREEN_OFF_POWERSAVE|SCREEN_OFF_MAINT|GAME_BOOST|GAME_STICKY_S|GAME_PKGS|THERMAL_GUARD_C|HARD_THERMAL_C|HARD_THERMAL_GAME_C|HARD_THERMAL_ALL_C|CHG_THERMAL_C|BAL_PCT_BIG|BAL_PCT_MID|BAL_PCT_LITTLE|POW_PCT_BIG|POW_PCT_MID|POW_PCT_LITTLE|CPU_FLOOR_MHZ|PPM_LOCK|POWERSAVE_UP_RATE_US|GAME_UNLOCK_120|GAME_SUPPRESS_JOYOSE|GAME_REFRESH_HZ|REFRESH_ENABLE|REFRESH_POWERSAVE_HZ|ANIM_SCALE|SCAN_TWEAK|LOG_ENABLE|POLL_SCREEN_ON|POLL_SCREEN_OFF|CPUSET_SYSBG|REAPPLY_TICKS|GAME_SUSTAIN_ENABLE|GAME_SUSTAIN_BIG_PCT|GAME_SUSTAIN_MID_PCT|GAME_SUSTAIN_LITTLE_PCT|GAME_SUSTAIN_GPU_PCT|GPU_CTRL|GPU_POWERSAVE_PCT|GPU_BALANCED_PCT|GPU_GAME_MAX_MHZ) ;;
     *) log warn "拒绝未知配置键: $k"; return 1 ;;
   esac
-  v=$(printf '%s' "$2" | tr -d '\r\n' | sed 's/[`\\;$]//g')
-  [ -f "$CFG" ] || printf '# K70U SmartGov config\n' > "$CFG"
-  if grep -q "^$k=" "$CFG" 2>/dev/null; then
-    awk -v k="$k" -v v="$v" 'BEGIN{FS="="; OFS="="} $1==k {$0=k"="v} {print}' "$CFG" > "$CFG.tmp" 2>/dev/null \
-      && mv -f "$CFG.tmp" "$CFG"
+  # 配置值不允许换行、等号、Shell 元字符或空白，避免写入损坏/命令注入。
+  case "$raw" in *[!A-Za-z0-9_.,:/+-]*) log warn "拒绝非法配置值: $k"; return 1 ;; esac
+  v=$raw
+  [ -n "$v" ] || { log warn "拒绝空配置值: $k"; return 1; }
+
+  mkdir -p "$RUNDIR" 2>/dev/null || return 1
+  lock="$RUNDIR/config.lock"
+  tries=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -ge 30 ] && { log warn "配置写入锁超时: $k"; return 1; }
+    sleep 0.1
+  done
+  tmp="$CFG.tmp.$$"
+  cleanup_cfg_lock() { rm -f "$tmp" 2>/dev/null; rmdir "$lock" 2>/dev/null; }
+
+  if [ ! -f "$CFG" ]; then
+    { printf '# K70U SmartGov config\n'; printf '%s=%s\n' "$k" "$v"; } > "$tmp" || { cleanup_cfg_lock; return 1; }
   else
-    printf '%s=%s\n' "$k" "$v" >> "$CFG"
+    : > "$tmp" || { cleanup_cfg_lock; return 1; }
+    awk -v k="$k" -v v="$v" '
+      BEGIN { done=0 }
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { print; next }
+      {
+        pos=index($0,"=")
+        if (pos > 0 && substr($0,1,pos-1)==k) {
+          if (!done) { print k "=" v; done=1 }
+          next
+        }
+        print
+      }
+      END { if (!done) print k "=" v }
+    ' "$CFG" > "$tmp" || { cleanup_cfg_lock; return 1; }
   fi
-  chmod 0644 "$CFG" 2>/dev/null
-  eval "export $k=\"\$v\"" 2>/dev/null
+
+  chmod 0644 "$tmp" 2>/dev/null || { cleanup_cfg_lock; return 1; }
+  mv -f "$tmp" "$CFG" || { cleanup_cfg_lock; return 1; }
+  grep -Fqx "$k=$v" "$CFG" || { cleanup_cfg_lock; return 1; }
+  cleanup_cfg_lock
+  eval "export $k=\"\$v\"" 2>/dev/null || return 1
+  log info "配置已写入: $k=$v"
+  return 0
 }
 
 # ---------- logging（轮转）----------
@@ -141,6 +174,40 @@ device_ok() {
   return 1
 }
 
+# ---------- 写入白名单：仅允许写入受支持的内核节点（P0 加固）----------
+node_allowed() {
+  _na=$1
+  # 必须绝对路径且不含 ..
+  case "$_na" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$_na" in
+    *..*) return 1 ;;
+  esac
+  case "$_na" in
+    /sys/devices/system/cpu/*) return 0 ;;
+    /sys/devices/system/cpufreq/*) return 0 ;;
+    /sys/block/*) return 0 ;;
+    /sys/class/power_supply/*) return 0 ;;
+    /sys/class/thermal/*) return 0 ;;
+    /sys/class/devfreq/*) return 0 ;;
+    /sys/kernel/*) return 0 ;;
+    /sys/module/*) return 0 ;;
+    /sys/power/*) return 0 ;;
+    /proc/ppm/*) return 0 ;;
+    /proc/cpufreq/*) return 0 ;;
+    /proc/sys/kernel/*) return 0 ;;
+    /proc/sys/net/*) return 0 ;;
+    /proc/sys/vm/*) return 0 ;;
+    /dev/cpuset/*) return 0 ;;
+    /dev/stune/*) return 0 ;;
+    /dev/blkio/*) return 0 ;;
+    /dev/memcg/*) return 0 ;;
+  esac
+  return 1
+}
+
 # ---------- sysfs / procfs 写入（写前备份原值，零 awk 热路径）----------
 node_orig() {
   [ -f "$BAK" ] || return 1
@@ -179,6 +246,7 @@ w() {
   _wn=$1
   shift
   _wv="$*"
+  node_allowed "$_wn" || { log warn "拒绝写入白名单外节点: $_wn"; return 1; }
   [ -f "$_wn" ] || return 1
   IFS= read -r _wcur < "$_wn" 2>/dev/null || _wcur=''
   _wcur=${_wcur%%$'\r'*}
@@ -191,6 +259,7 @@ w() {
 
 rw() {
   _rn=$1
+  node_allowed "$_rn" || return 1
   [ -f "$BAK" ] || return 1
   _rorig=$(node_orig "$_rn")
   [ -n "$_rorig" ] || return 1

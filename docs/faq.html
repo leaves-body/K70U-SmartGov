@@ -12,7 +12,7 @@
   <nav class="nav">
     <a class="brand" href="index.html">
       <span class="brand-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
-      SmartGov <small>v2.0.12</small>
+      SmartGov <small>v2.0.13</small>
     </a>
     <div class="nav-links"><a href="index.html">首页</a><a href="guide.html">使用教程</a><a href="changelog.html">更新日志</a><a href="faq.html" class="act">常见问题</a></div>
     <button class="icon-btn" id="bTheme" title="切换深浅色" aria-label="切换主题">
@@ -41,7 +41,7 @@
 <script>
 var FAQS = [
   ['临时 Root 可以使用吗？', '可以。模块所有调参均为动态写入 sysfs/procfs 与系统设置，不修改系统分区。临时 Root 覆盖刷入后会自动拉起守护，也可在 App 设置页点「启用模块」或执行 ctl.sh enable 立即生效。'],
-  ['打游戏时如何自动解锁 120Hz 不锁 60 帧？', '默认开启 GAME_UNLOCK_120=1。进入性能档后，模块会自动探测 SurfaceFlinger 120Hz 配置并执行硬件锁，同时临时压制 Joyose 云控限帧；退出游戏后自动还原动态刷新率。'],
+  ['打游戏时帧率/刷新率如何管理？（旧版会锁 60 帧）', 'v2.0.13 起模块不再强制接管游戏刷新率——旧版强制锁定与 HyperOS 显示策略冲突，反而可能导致锁 60 帧。现在刷新率交由系统与游戏自行管理，帧率正常满血；升级时旧配置 GAME_UNLOCK_120 会自动迁移关闭。'],
   ['为什么手动锁成均衡 / 省电后，进游戏不会自动切性能？', '手动锁定档位会覆盖自动场景引擎。在调试页把档位切回「自动」，前台识别到游戏才会自动拉满性能档。'],
   ['为什么游戏中温控不会因为 5G 基带误降频？', 'SmartGov 将 CPU / SoC 口径与全量传感器口径分开：日常温控仅看 CPU / GPU 热点（日常 78°C、游戏放宽至 90°C），100°C 才触发全量传感器安全兜底。'],
   ['模块被自动停用了怎么恢复？', 'v2.0.9 及更早的包在部分环境下可能误触发连续开机保护。刷入 v2.0.10 及以后会自动清除停用标记并补齐启动自愈；也可在 App 设置页点「启用模块」或执行 ctl.sh enable 立即恢复。'],

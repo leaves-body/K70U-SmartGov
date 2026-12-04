@@ -371,9 +371,6 @@ while :; do
     sh "$CTL" apply "$target" >/dev/null 2>&1
     force_reapply=0
     slog "亮屏重刷参数 $target"
-  elif [ "$last" = "performance" ] && [ "$scr" = "on" ] && is_on "$(cfg_get GAME_UNLOCK_120 1)"; then
-    # 游戏中每轮巡检防止 HyperOS PowerKeeper 暗中切回 60Hz
-    sh "$CTL" apply "$target" >/dev/null 2>&1
   elif [ "$last" != "" ] && [ "$scr" = "on" ] && [ $((tick % REAP)) -eq 0 ]; then
     sh "$CTL" apply "$target" >/dev/null 2>&1
   fi

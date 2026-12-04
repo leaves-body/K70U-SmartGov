@@ -12,7 +12,7 @@
   <nav class="nav">
     <a class="brand" href="index.html">
       <span class="brand-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
-      SmartGov <small>v2.0.12</small>
+      SmartGov <small>v2.0.13</small>
     </a>
     <div class="nav-links"><a href="index.html">首页</a><a href="guide.html">使用教程</a><a href="changelog.html" class="act">更新日志</a><a href="faq.html">常见问题</a></div>
     <button class="icon-btn" id="bTheme" title="切换深浅色" aria-label="切换主题">
@@ -24,7 +24,8 @@
 <main class="wrap">
 <div class="page-hd"><h1>更新日志</h1><p>模块与 SmartGov Manager 管理器版本演进记录</p></div>
 <section class="log-list">
-  <div class="log-item"><div class="log-ver latest">v2.0.12</div><div class="log-body"><h3>安全与恢复加固</h3><p>PPM 原始状态真正按备份还原（兼容三种节点格式）；CPU 封顶改「只收紧、不放宽」，原厂温控压频时自动让位；GPU 遥测改用动态参考频率；guard 触发时保存现场快照。</p></div></div>
+  <div class="log-item"><div class="log-ver latest">v2.0.13</div><div class="log-body"><h3>修游戏锁 60 帧 + 保存不生效</h3><p>移除游戏刷新率强制接管（与 HyperOS 显示策略冲突反而锁 60 帧），交还系统管理并自动迁移旧配置；配置写入加锁 + 原子替换 + 写后校验，管理器保存后回读核对；补内核节点写入白名单。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.12</div><div class="log-body"><h3>安全与恢复加固</h3><p>PPM 原始状态真正按备份还原（兼容三种节点格式）；CPU 封顶改「只收紧、不放宽」，原厂温控压频时自动让位；GPU 遥测改用动态参考频率；guard 触发时保存现场快照。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.11</div><div class="log-body"><h3>原厂温控优先 · 游戏稳帧档</h3><p>充电电池温控前置；游戏过热进入 game_sustain 温和稳帧档（参数可配）；默认不抑制 Joyose；手动锁档不再绕过温度保护。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.10</div><div class="log-body"><h3>启动链自愈 · 游戏 120Hz 护航 · 彻底移除旁路充电</h3><p>补齐启动脚本并优化 bootloop 计数阈值；加入 SurfaceFlinger 1035 游戏自动锁 120Hz 与 Joyose 限帧压制；修复内核写入函数变量覆盖及多守护并发竞态；配套 App 升级至 v0.6.8（HyperIsland 排版 + 常驻 Shell 低延迟遥测 + 首次启动新手引导）。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.9</div><div class="log-body"><h3>LSPosed 实时前台通道（FgHook）</h3><p>新增通过 system_server 直写 /data/system/smartgov_fg 的零 dumpsys 前台识别通道，大幅降低后台唤醒开销并提升游戏切档响应速度。</p></div></div>
