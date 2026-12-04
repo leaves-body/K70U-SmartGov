@@ -68,7 +68,11 @@ else
         ;;
     esac
   done < "$MODPATH/config.cfg"
-  ui_print " 保留已有配置（升级同步新增 ${added} 项默认参数）"
+  if [ "$added" -gt 0 ]; then
+    ui_print " 保留已有配置（已补入 ${added} 项新增默认参数）"
+  else
+    ui_print " 保留已有配置（配置已最新，无需新增参数）"
+  fi
   # 温控阈值迁移：旧版默认值 -> v2.0.3 与「满血充电」等充电模块协同值
   # （升级保留旧配置时会把旧阈值带过来，导致修复失效，必须显式迁移）
   for _kv in "CHG_THERMAL_C=42:46" "HARD_THERMAL_C=80:85" "HARD_THERMAL_GAME_C=86:90" "THERMAL_GUARD_C=72:78"; do
@@ -142,10 +146,12 @@ else
 fi
 chmod 0644 "$RUNDIR/config.cfg" 2>/dev/null
 # v2.0.13: disable legacy forced game refresh-rate takeover (caused OEM refresh policy conflicts).
-if grep -q '^GAME_UNLOCK_120=1$' "$RUNDIR/config.cfg" 2>/dev/null; then
+_cur=$(grep -m1 '^GAME_UNLOCK_120=' "$RUNDIR/config.cfg" 2>/dev/null | cut -d= -f2 | tr -d '\r')
+if [ "$_cur" = "1" ]; then
   grep -v '^GAME_UNLOCK_120=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null && \
     printf 'GAME_UNLOCK_120=0\n' >> "$RUNDIR/config.cfg.tmp" && \
     mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+  ui_print " 已关闭旧「自动锁 120Hz」开关（修游戏锁 60 帧，帧率交还系统管理）"
 fi
 [ -f "$RUNDIR/app_profiles.cfg" ] || printf '# K70U SmartGov 分应用档位配置 (包名=performance|balanced|powersave)\n' > "$RUNDIR/app_profiles.cfg" 2>/dev/null
 chmod 0644 "$RUNDIR/app_profiles.cfg" 2>/dev/null
@@ -172,6 +178,14 @@ if [ -f "$RUNDIR/config.cfg" ]; then
   grep -vE '^BYPASS_(CHG|MIN_BATT|MAX_BATT)=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null \
     && mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
 fi
+# 先记录现场：有没有停用标记 / 旧守护，决定后面要不要播报（避免无中生有）
+_had_disabled=0
+_had_daemon=0
+if [ -f "$RUNDIR/disabled" ] || [ -f "$MODPATH/disable" ] || \
+   [ -f "/data/adb/modules/k70u_smartgov/disable" ] || [ -f "/data/adb/modules_update/k70u_smartgov/disable" ]; then
+  _had_disabled=1
+fi
+[ -f "$RUNDIR/scened.pid" ] && _had_daemon=1
 echo 0 > "$RUNDIR/boot_count" 2>/dev/null
 rm -f "$RUNDIR/disabled" "$RUNDIR/scened.pid" "$MODPATH/disable" "/data/adb/modules/k70u_smartgov/disable" 2>/dev/null
 rmdir "$RUNDIR/scened.lock" 2>/dev/null
@@ -195,13 +209,17 @@ ui_print " 重要提醒: 请勿与 Scene 等调度工具同时开启频率控制
 if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
   sh "$MODPATH/bin/ctl.sh" daemon-stop >/dev/null 2>&1
   sh "$MODPATH/bin/ctl.sh" enable >/dev/null 2>&1
-  ui_print " 已自动清理旧守护并重新启用（临时 Root 无需重启）"
+  if [ "$_had_daemon" = "1" ]; then
+    ui_print " 已清理旧守护并拉起新版（当前已开机，配置与守护即时生效）"
+  else
+    ui_print " 已即时拉起守护（当前已开机，无需等待下次开机）"
+  fi
 fi
 # v2.0.11 安装兜底：清除 guard 自动停用残留（缺失 service.sh 导致 boot_count 永不清零误停用）
 rm -f "$RUNDIR/disabled" 2>/dev/null
 rm -f "$MODPATH/disable" /data/adb/modules/k70u_smartgov/disable /data/adb/modules_update/k70u_smartgov/disable 2>/dev/null
 echo 0 > "$RUNDIR/boot_count" 2>/dev/null
-ui_print " 已清除停用标记（guard 误停用恢复）"
+[ "$_had_disabled" = "1" ] && ui_print " 已清除停用标记（guard 误停用恢复）"
 
-ui_print " 首次安装建议重启一次；所有改动可一键还原"
+ui_print " 建议重启一次让新版脚本完整接管；所有改动可一键还原"
 ui_print "------------------------------------------"
