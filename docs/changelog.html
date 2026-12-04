@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>更新日志 — K70U SmartGov</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="nav-wrap">
+  <nav class="nav">
+    <a class="brand" href="index.html">
+      <span class="brand-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
+      SmartGov <small>v2.0.10</small>
+    </a>
+    <div class="nav-links"><a href="index.html">首页</a><a href="guide.html">使用教程</a><a href="changelog.html" class="act">更新日志</a><a href="faq.html">常见问题</a></div>
+    <button class="icon-btn" id="bTheme" title="切换深浅色" aria-label="切换主题">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+  </nav>
+  <div class="mob-nav"><a href="index.html">首页</a><a href="guide.html">使用教程</a><a href="changelog.html" class="act">更新日志</a><a href="faq.html">常见问题</a></div>
+</div>
+<main class="wrap">
+<div class="page-hd"><h1>更新日志</h1><p>模块与 SmartGov Manager 管理器版本演进记录</p></div>
+<section class="log-list">
+  <div class="log-item"><div class="log-ver latest">v2.0.10</div><div class="log-body"><h3>启动链自愈 · 游戏 120Hz 护航 · 彻底移除旁路充电</h3><p>补齐启动脚本并优化 bootloop 计数阈值；加入 SurfaceFlinger 1035 游戏自动锁 120Hz 与 Joyose 限帧压制；修复内核写入函数变量覆盖及多守护并发竞态；配套 App 升级至 v0.6.8（HyperIsland 排版 + 常驻 Shell 低延迟遥测 + 首次启动新手引导）。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.9</div><div class="log-body"><h3>LSPosed 实时前台通道（FgHook）</h3><p>新增通过 system_server 直写 /data/system/smartgov_fg 的零 dumpsys 前台识别通道，大幅降低后台唤醒开销并提升游戏切档响应速度。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.7</div><div class="log-body"><h3>日常流畅度回调（修打字卡顿）</h3><p>回调均衡档三簇封顶（92% / 65% / 60%）、GPU 均衡上限调至 85%、top-app uclamp.min 提升至 28，兼顾日常省电与输入跟手度。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.0</div><div class="log-body"><h3>百分比精确封顶 + MTK PPM 双锁</h3><p>按天玑 9300+ 能效曲线百分比精确吸附频点，叠加 PPM 硬锁与 A720 1400MHz 地板保护。</p></div></div>
+</section>
+<footer>
+  <div>K70U SmartGov · 专为 Redmi K70 至尊版打造 · 原作者 酷安@神策ovo</div>
+  <div class="ft-links">
+    <a href="https://github.com/leaves-body/K70U-SmartGov" target="_blank" rel="noopener">GitHub</a>
+    <a href="https://github.com/leaves-body/K70U-SmartGov/releases" target="_blank" rel="noopener">Releases</a>
+    <a href="https://github.com/leaves-body/K70U-SmartGov/issues" target="_blank" rel="noopener">反馈问题</a>
+  </div>
+</footer>
+<div class="toast" id="toast"></div>
+</main>
+<script src="common.js"></script>
+</body>
+</html>

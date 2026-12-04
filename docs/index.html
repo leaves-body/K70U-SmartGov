@@ -4,436 +4,145 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>K70U SmartGov — 红米 K70 至尊版智能场景调度</title>
-<style>
-  :root{
-    --bg:#f5f6f8; --card:#ffffff; --card2:#eef0f4; --line:rgba(0,0,0,.07);
-    --fg:#111318; --sub:#646a77; --accent:#2563eb; --accent-fg:#ffffff;
-    --mint:#d8f5e5; --mint-fg:#0d6e3f;
-    --shadow:0 2px 14px rgba(15,23,42,.05);
-    --r:22px;
-  }
-  :root[data-theme="dark"]{
-    --bg:#0d0f14; --card:#171a22; --card2:#212531; --line:rgba(255,255,255,.08);
-    --fg:#f1f4f9; --sub:#8f96a3; --accent:#60a5fa; --accent-fg:#0b1220;
-    --mint:#123324; --mint-fg:#6ee7b7;
-    --shadow:0 6px 22px rgba(0,0,0,.32);
-    color-scheme:dark;
-  }
-  *{box-sizing:border-box}
-  html{scroll-behavior:smooth}
-  body{
-    margin:0;background:var(--bg);color:var(--fg);
-    font-family:-apple-system,BlinkMacSystemFont,"MiSans","PingFang SC","Inter",sans-serif;
-    font-size:15px;line-height:1.65;
-  }
-  a{color:inherit;text-decoration:none}
-
-  /* 顶部悬浮导航 */
-  .nav-wrap{
-    position:sticky;top:12px;z-index:50;display:flex;justify-content:center;padding:0 16px;
-  }
-  .nav{
-    display:flex;align-items:center;gap:6px;width:100%;max-width:960px;
-    background:color-mix(in srgb,var(--card) 86%,transparent);
-    backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
-    border:1px solid var(--line);border-radius:999px;padding:8px 14px;
-    box-shadow:var(--shadow);
-  }
-  .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:16px;margin-right:auto}
-  .brand-ic{
-    width:32px;height:32px;border-radius:10px;background:var(--mint);color:var(--mint-fg);
-    display:flex;align-items:center;justify-content:center;
-  }
-  .nav-links{display:flex;align-items:center;gap:4px}
-  .nav-links a{
-    padding:7px 13px;border-radius:999px;font-size:13.5px;font-weight:650;color:var(--sub);
-    transition:background .15s,color .15s;
-  }
-  .nav-links a:hover{background:var(--card2);color:var(--fg)}
-  .icon-btn{
-    width:36px;height:36px;border-radius:999px;border:1px solid var(--line);
-    background:var(--card2);color:var(--fg);display:flex;align-items:center;justify-content:center;
-    cursor:pointer;flex:none;
-  }
-
-  .wrap{max-width:960px;margin:0 auto;padding:28px 16px 72px}
-
-  /* Hero */
-  .hero{
-    display:grid;grid-template-columns:1.2fr .9fr;gap:18px;align-items:stretch;
-    margin-top:10px;margin-bottom:28px;
-  }
-  .hero-main{
-    background:var(--card);border:1px solid var(--line);border-radius:28px;
-    padding:34px 30px;box-shadow:var(--shadow);display:flex;flex-direction:column;justify-content:center;
-  }
-  .badge{
-    display:inline-flex;align-items:center;gap:7px;align-self:flex-start;
-    padding:5px 12px;border-radius:999px;background:var(--mint);color:var(--mint-fg);
-    font-size:12.5px;font-weight:700;margin-bottom:14px;
-  }
-  .hero h1{margin:0 0 10px;font-size:36px;font-weight:850;letter-spacing:-.6px;line-height:1.15}
-  .hero p{margin:0 0 22px;color:var(--sub);font-size:15.5px}
-  .hero-btns{display:flex;flex-wrap:wrap;gap:10px}
-  .btn{
-    display:inline-flex;align-items:center;justify-content:center;gap:8px;
-    padding:12px 22px;border-radius:999px;font-weight:700;font-size:14px;cursor:pointer;
-    border:1px solid var(--line);background:var(--card2);color:var(--fg);
-    transition:transform .14s ease;
-  }
-  .btn.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
-  .btn:active{transform:scale(.97)}
-
-  .hero-side{display:grid;grid-template-rows:1fr 1fr;gap:14px}
-  .mini-card{
-    background:var(--card);border:1px solid var(--line);border-radius:24px;
-    padding:20px 22px;box-shadow:var(--shadow);display:flex;flex-direction:column;justify-content:center;
-  }
-  .mini-card.mint{background:var(--mint);border-color:transparent}
-  .mini-card .lb{font-size:12.5px;font-weight:650;color:var(--sub)}
-  .mini-card.mint .lb{color:var(--mint-fg)}
-  .mini-card .big{font-size:26px;font-weight:800;margin-top:4px;line-height:1.2}
-
-  /* 区块标题 */
-  .sec-hd{margin:36px 4px 14px;display:flex;align-items:baseline;justify-content:space-between}
-  .sec-hd h2{margin:0;font-size:22px;font-weight:800}
-  .sec-hd span{font-size:13px;color:var(--sub)}
-
-  /* 特性网格 */
-  .feat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-  .card{
-    background:var(--card);border:1px solid var(--line);border-radius:var(--r);
-    padding:22px;box-shadow:var(--shadow);
-  }
-  .feat-ic{
-    width:40px;height:40px;border-radius:13px;background:var(--card2);
-    display:flex;align-items:center;justify-content:center;margin-bottom:12px;color:var(--accent);
-  }
-  .card h3{margin:0 0 6px;font-size:16px;font-weight:750}
-  .card p{margin:0;font-size:13.5px;color:var(--sub)}
-
-  /* 下载区 */
-  .dl-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-  .dl-card{display:flex;flex-direction:column;justify-content:space-between;gap:16px}
-  .dl-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-  .chip{padding:3px 10px;border-radius:999px;background:var(--card2);font-size:12px;font-weight:650;color:var(--sub)}
-
-  /* 教程步骤与命令 */
-  .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
-  .step-n{
-    display:inline-flex;width:26px;height:26px;border-radius:50%;background:var(--accent);color:var(--accent-fg);
-    font-size:13px;font-weight:800;align-items:center;justify-content:center;margin-bottom:8px;
-  }
-  .cmd-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
-  .cmd-row{
-    display:flex;align-items:center;justify-content:space-between;gap:10px;
-    background:var(--card2);border-radius:14px;padding:10px 14px;
-  }
-  .cmd-row code{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:break-all}
-  .copy-btn{
-    padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);
-    color:var(--fg);font-size:12px;font-weight:700;cursor:pointer;flex:none;
-  }
-
-  /* FAQ 折叠 */
-  .faq-list{display:flex;flex-direction:column;gap:10px}
-  .faq-item{
-    background:var(--card);border:1px solid var(--line);border-radius:18px;
-    padding:16px 20px;box-shadow:var(--shadow);cursor:pointer;
-  }
-  .faq-q{display:flex;align-items:center;justify-content:space-between;font-weight:750;font-size:15px}
-  .faq-a{display:none;margin-top:10px;font-size:13.5px;color:var(--sub)}
-  .faq-item.open .faq-a{display:block}
-
-  .toast{
-    position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(16px);
-    background:var(--fg);color:var(--bg);padding:10px 18px;border-radius:999px;
-    font-size:13px;font-weight:700;opacity:0;pointer-events:none;transition:all .2s ease;z-index:99;
-  }
-  .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
-
-  footer{text-align:center;color:var(--sub);font-size:12.5px;margin-top:46px}
-
-  @media (max-width:820px){
-    .hero,.dl-grid{grid-template-columns:1fr}
-    .feat-grid{grid-template-columns:1fr 1fr}
-    .steps{grid-template-columns:1fr 1fr}
-  }
-  @media (max-width:520px){
-    .nav-links{display:none}
-    .hero h1{font-size:28px}
-    .feat-grid,.steps{grid-template-columns:1fr}
-  }
-</style>
+<title>K70U SmartGov — 首页</title>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-
 <div class="nav-wrap">
   <nav class="nav">
-    <a class="brand" href="#top">
-      <span class="brand-ic">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-      </span>
-      SmartGov
+    <a class="brand" href="index.html">
+      <span class="brand-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
+      SmartGov <small>v2.0.10</small>
     </a>
-    <div class="nav-links">
-      <a href="#features">特性</a>
-      <a href="#download">下载</a>
-      <a href="#guide">教程</a>
-      <a href="#faq">常见问题</a>
-    </div>
+    <div class="nav-links"><a href="index.html" class="act">首页</a><a href="guide.html">使用教程</a><a href="changelog.html">更新日志</a><a href="faq.html">常见问题</a></div>
     <button class="icon-btn" id="bTheme" title="切换深浅色" aria-label="切换主题">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
     </button>
   </nav>
+  <div class="mob-nav"><a href="index.html" class="act">首页</a><a href="guide.html">使用教程</a><a href="changelog.html">更新日志</a><a href="faq.html">常见问题</a></div>
 </div>
-
-<main class="wrap" id="top">
-  <section class="hero">
-    <div class="hero-main">
-      <span class="badge">● 适配 Redmi K70 至尊版 · 天玑 9300+</span>
-      <h1>K70U SmartGov</h1>
-      <p>专为 rothko / HyperOS 打造的轻量级场景调度模块与管理器。刷入即用，自动识别日常、游戏、息屏、夜间与温控场景，兼顾低功耗与高帧流畅，全参数可一键还原。</p>
-      <div class="hero-btns">
-        <a class="btn primary" href="#download">立即下载 v2.0.9</a>
-        <a class="btn" href="#guide">查看使用教程</a>
+<main class="wrap">
+<section class="hero">
+  <div class="hero-main">
+    <span class="badge"><i class="pulse"></i> 适配 Redmi K70 至尊版 · 天玑 9300+</span>
+    <h1>K70U SmartGov</h1>
+    <p>专为 rothko / HyperOS 打造的轻量级场景调度模块与管理器。刷入即用，自动识别日常、游戏、息屏、夜间与温控场景，兼顾低功耗与高帧流畅，全参数可一键还原。</p>
+    <div class="hero-btns">
+      <a class="btn primary" href="#download">立即下载 v2.0.10</a>
+      <a class="btn" href="guide.html">查看使用教程</a>
+      <a class="btn" href="https://github.com/leaves-body/K70U-SmartGov" target="_blank" rel="noopener">GitHub 仓库</a>
+    </div>
+    <div class="hero-stats">
+      <div class="hstat"><b>120Hz</b><span>游戏自动锁高刷</span></div>
+      <div class="hstat"><b>3 簇 + GPU</b><span>百分比精确封顶</span></div>
+      <div class="hstat"><b>100% 可逆</b><span>不修改系统分区</span></div>
+    </div>
+  </div>
+  <div class="hero-side">
+    <div class="mini-card mint">
+      <div class="lb">当前最新版本</div>
+      <div class="big">模块 v2.0.10<br><small>Manager App v0.6.8</small></div>
+    </div>
+    <div class="mini-card">
+      <div class="lb">Root 支持范围</div>
+      <div class="tag-row">
+        <span class="tag">KernelSU</span><span class="tag">Magisk</span><span class="tag">APatch</span><span class="tag">临时 Root</span>
       </div>
     </div>
-    <div class="hero-side">
-      <div class="mini-card mint">
-        <div class="lb">当前最新版本</div>
-        <div class="big">模块 v2.0.9 · App v0.6</div>
-      </div>
-      <div class="mini-card">
-        <div class="lb">Root 支持范围</div>
-        <div class="big">KernelSU / Magisk / APatch / 临时 Root</div>
-      </div>
-    </div>
-  </section>
-
-  <div class="sec-hd" id="features">
-    <h2>核心特性</h2>
-    <span>专为全大核天玑 9300+ 调校</span>
   </div>
-  <section class="feat-grid">
-    <div class="card">
-      <div class="feat-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4"/></svg></div>
-      <h3>全自动场景识别</h3>
-      <p>按优先级综合判断时段、亮息屏、电量、充电、CPU/电池温度与前台应用，在省电/均衡/性能三档间平滑切换。</p>
-    </div>
-    <div class="card">
-      <div class="feat-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9z"/></svg></div>
-      <h3>百分比封顶 + PPM 双锁</h3>
-      <p>按三簇（A720/X4x3/X4）能效曲线百分比精确吸附频点，叠加 MTK PPM 硬锁与 1400MHz 地板保护。</p>
-    </div>
-    <div class="card">
-      <div class="feat-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></div>
-      <h3>LSPosed 实时前台通道</h3>
-      <p>配合管理器内置 FgHook，在应用切换瞬间毫秒级写入前台包名，免去高频 dumpsys 唤醒开销。</p>
-    </div>
-    <div class="card">
-      <div class="feat-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg></div>
-      <h3>分口径温控与旁路供电</h3>
-      <p>区分 CPU 与全量传感器口径，避免 5G 基带误触发降频；支持游戏边充边玩自动旁路供电。</p>
-    </div>
-    <div class="card">
-      <div class="feat-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></div>
-      <h3>GPU 多后端限频</h3>
-      <p>自动探测 devfreq、MTK GED 与 gpufreqv2，支持均衡档 85% / 省电档 55% 限频与性能档快速解锁。</p>
-    </div>
-    <div class="card">
-      <div class="feat-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></div>
-      <h3>全参数可逆与安全兜底</h3>
-      <p>不修改系统分区；每次写入前自动备份原值，支持一键还原与连续 3 次开机失败自动停用回滚。</p>
-    </div>
-  </section>
+</section>
 
-  <div class="sec-hd" id="download">
-    <h2>下载资源</h2>
-    <span>支持直接部署并配置你的 GitHub Releases 链接</span>
+<div class="sec-hd"><h2>三档场景策略</h2><span>点击切换查看各档位调校细节</span></div>
+<section class="card">
+  <div class="seg" id="profTabs">
+    <button class="on" data-prof="balanced">⚖️ 均衡 · 日常</button>
+    <button data-prof="powersave">🔋 省电 · 待机</button>
+    <button data-prof="performance">🚀 性能 · 游戏</button>
   </div>
-  <section class="dl-grid">
-    <div class="card dl-card">
-      <div>
-        <h3>K70U-SmartGov 调度模块</h3>
-        <p>核心调度脚本与场景守护进程 ZIP 包，刷入 KernelSU / Magisk / APatch 即可生效。</p>
-        <div class="dl-meta">
-          <span class="chip">v2.0.9</span>
-          <span class="chip">rothko / MT6989</span>
-          <span class="chip">无需改分区</span>
-        </div>
-      </div>
-      <button class="btn primary" id="bDlMod">前往 GitHub 下载模块</button>
-    </div>
-    <div class="card dl-card">
-      <div>
-        <h3>SmartGov Manager 管理器</h3>
-        <p>HyperIsland 风格独立控制 App，内置实时遥测、分应用策略、日志诊断与 LSPosed FgHook。</p>
-        <div class="dl-meta">
-          <span class="chip">Android 8.0+</span>
-          <span class="chip">支持临时 Root</span>
-          <span class="chip">Xposed 可选</span>
-        </div>
-      </div>
-      <button class="btn" id="bDlApp">前往 GitHub 下载管理器</button>
-    </div>
-  </section>
-
-  <div class="sec-hd" id="guide">
-    <h2>使用教程</h2>
-    <span>4 步完成部署</span>
+  <div class="prof-grid" id="profGrid"></div>
+  <div class="prio-bar">
+    <span>判定优先级：</span>
+    <span class="prio-pill">锁定档</span>→<span class="prio-pill">温控兜底</span>→<span class="prio-pill hi">游戏 / 性能</span>→<span class="prio-pill">温度保护</span>→<span class="prio-pill">分应用</span>→<span class="prio-pill">充电</span>→<span class="prio-pill">低电量</span>→<span class="prio-pill">息屏/夜间</span>→<span class="prio-pill">均衡</span>
   </div>
-  <section class="steps">
-    <div class="card">
-      <span class="step-n">1</span>
-      <h3>刷入调度模块</h3>
-      <p>在管理器中选择模块 ZIP 刷入；若是临时 Root，刷入后可直接在终端执行 <code>ctl.sh enable</code> 拉起守护。</p>
-    </div>
-    <div class="card">
-      <span class="step-n">2</span>
-      <h3>安装控制 App</h3>
-      <p>安装 SmartGov Manager 并授予 Root 权限，即可随时查看三簇频率、温度、功耗与切换档位。</p>
-    </div>
-    <div class="card">
-      <span class="step-n">3</span>
-      <h3>可选启用 FgHook</h3>
-      <p>在 LSPosed 中勾选系统/常用应用作用域，开启零 dumpsys 毫秒级游戏识别。</p>
-    </div>
-    <div class="card">
-      <span class="step-n">4</span>
-      <h3>按需自定义规则</h3>
-      <p>默认 <code>auto</code> 档已调优，可在「调试」页单独为特定游戏或应用指定性能/省电策略。</p>
-    </div>
-  </section>
+</section>
 
-  <div class="card">
-    <h3>常用终端命令（点击即可复制）</h3>
-    <div class="cmd-list" id="cmdList"></div>
+<div class="sec-hd"><h2>核心特性</h2><span>专为全大核天玑 9300+ 调校</span></div>
+<section class="feat-grid">
+  <div class="card feat"><div class="feat-ic">⚡</div><div><h3>百分比封顶 + PPM 双锁</h3><p>三簇按能效曲线精确吸附频点，叠加 MTK PPM 硬锁与 1400MHz 地板保护。</p></div></div>
+  <div class="card feat"><div class="feat-ic">🎮</div><div><h3>游戏高刷解锁（防锁 60 帧）</h3><p>进性能档通过 SurfaceFlinger 1035 自动锁 120Hz 并临时压制 Joyose，退出自动还原。</p></div></div>
+  <div class="card feat"><div class="feat-ic">🚀</div><div><h3>LSPosed 实时前台通道</h3><p>内置 FgHook 在 system_server 毫秒级记录前台包名，免去高频 dumpsys 开销。</p></div></div>
+  <div class="card feat"><div class="feat-ic">🌡️</div><div><h3>分口径温控与充电保护</h3><p>区分 CPU 与全量传感器口径避免 5G 基带误降频，不干涉原厂充电电路。</p></div></div>
+  <div class="card feat"><div class="feat-ic">📊</div><div><h3>常驻 Shell 实时遥测</h3><p>App 复用常驻 Root Shell 实现 2 秒低延迟刷新，支持分应用策略与节点自检。</p></div></div>
+  <div class="card feat"><div class="feat-ic">🛡️</div><div><h3>启动链自愈与全参数可逆</h3><p>不修改系统分区，写入前自动备份原值；原子单实例锁与临时 Root 刷入即生效。</p></div></div>
+</section>
+
+<div class="sec-hd" id="download"><h2>下载资源</h2><span>GitHub Releases 持续更新</span></div>
+<section class="dl-grid">
+  <div class="card dl-card">
+    <div>
+      <h3>K70U-SmartGov 调度模块</h3>
+      <p>核心调度脚本与场景守护 ZIP，刷入即生效。</p>
+      <div class="dl-meta"><span class="chip hi">v2.0.10</span><span class="chip">rothko / MT6989</span></div>
+    </div>
+    <a class="btn primary" href="https://github.com/leaves-body/K70U-SmartGov/releases" target="_blank" rel="noopener">下载模块</a>
   </div>
-
-  <div class="sec-hd" id="faq">
-    <h2>常见问题</h2>
-    <span>点击问题展开说明</span>
+  <div class="card dl-card">
+    <div>
+      <h3>SmartGov Manager 管理器</h3>
+      <p>HyperIsland 风格控制 App，含实时遥测与 FgHook。</p>
+      <div class="dl-meta"><span class="chip hi">v0.6.8</span><span class="chip">Android 8.0+</span></div>
+    </div>
+    <a class="btn" href="https://github.com/leaves-body/K70U-SmartGov/releases" target="_blank" rel="noopener">下载 App</a>
   </div>
-  <section class="faq-list" id="faqList"></section>
-
-  <footer>K70U SmartGov · 专为 Redmi K70 至尊版打造 · 原作者 酷安@神策ovo</footer>
-</main>
-
+</section>
+<footer>
+  <div>K70U SmartGov · 专为 Redmi K70 至尊版打造 · 原作者 酷安@神策ovo</div>
+  <div class="ft-links">
+    <a href="https://github.com/leaves-body/K70U-SmartGov" target="_blank" rel="noopener">GitHub</a>
+    <a href="https://github.com/leaves-body/K70U-SmartGov/releases" target="_blank" rel="noopener">Releases</a>
+    <a href="https://github.com/leaves-body/K70U-SmartGov/issues" target="_blank" rel="noopener">反馈问题</a>
+  </div>
+</footer>
 <div class="toast" id="toast"></div>
-
+</main>
+<script src="common.js"></script>
 <script>
-// 替换为你自己的 GitHub Releases 地址即可上线
-var MODULE_URL = 'https://github.com/leaves-body/K70U-SmartGov/releases';
-var APP_URL = 'https://github.com/leaves-body/K70U-SmartGov/releases';
-
-var toastTimer = null;
-function showToast(msg) {
-  var el = document.getElementById('toast');
-  el.textContent = msg;
-  el.classList.add('on');
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(function () { el.classList.remove('on'); }, 2200);
+var PROFILES = {
+  balanced: [
+    ['触发场景', '日常亮屏使用', '微信、浏览器、桌面与常规应用'],
+    ['CPU 三簇封顶', '92% / 65% / 60%', 'A720 1400MHz 地板保护 + PPM 双锁'],
+    ['GPU 上限', '85% 频点', '桌面动画流畅且压低图形功耗'],
+    ['uclamp 与刷新率', 'top-app min=28', '输入法秒响应，保留系统动态高刷']
+  ],
+  powersave: [
+    ['触发场景', '息屏 / 夜间 / 低电 / 过热', '息屏、夜间、电量 ≤20% 或 CPU ≥78°C'],
+    ['CPU 三簇封顶', '92% / 55% / 50%', '压低中大核上限，不限速升频防掉帧'],
+    ['GPU 上限', '55% 频点', '大幅降低待机与轻载功耗'],
+    ['uclamp 与后台', 'bg max=80', '后台限制在 A720 小核，减少待机偷电']
+  ],
+  performance: [
+    ['触发场景', '前台游戏 / 性能应用', '识别游戏列表或分应用规则，120s 防掉档'],
+    ['CPU 三簇封顶', '100% 全部解封', '恢复硬件最高频并清除 PPM 限频锁'],
+    ['GPU 上限', '100% 满血解锁', '解除 GPU 限频并开启 GED 游戏模式'],
+    ['防锁 60 帧', '自动锁定 120Hz', 'SurfaceFlinger 1035 锁高刷 + 压制 Joyose']
+  ]
+};
+function renderProfile(key) {
+  var grid = document.getElementById('profGrid');
+  grid.innerHTML = '';
+  (PROFILES[key] || PROFILES.balanced).forEach(function (it) {
+    var b = document.createElement('div'); b.className = 'prof-box';
+    b.innerHTML = '<div class="k">' + it[0] + '</div><div class="v">' + it[1] + '</div><div class="d">' + it[2] + '</div>';
+    grid.appendChild(b);
+  });
 }
-
-// 主题切换
-function applyTheme(dark) {
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  try { localStorage.setItem('sg_site_theme', dark ? 'dark' : 'light'); } catch (e) {}
-}
-(function () {
-  var saved = null;
-  try { saved = localStorage.getItem('sg_site_theme'); } catch (e) {}
-  var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  applyTheme(saved ? saved === 'dark' : sysDark);
-})();
-document.getElementById('bTheme').addEventListener('click', function () {
-  var isDark = document.documentElement.dataset.theme === 'dark';
-  applyTheme(!isDark);
-});
-
-// 下载按钮
-document.getElementById('bDlMod').addEventListener('click', function () {
-  window.open(MODULE_URL, '_blank', 'noopener');
-});
-document.getElementById('bDlApp').addEventListener('click', function () {
-  window.open(APP_URL, '_blank', 'noopener');
-});
-
-// 终端命令列表
-var CMDS = [
-  ['查看完整状态', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh status'"],
-  ['只读节点自检', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh doctor'"],
-  ['导出诊断日志', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh dumplog'"],
-  ['一键还原全部', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh restore'"]
-];
-var cmdBox = document.getElementById('cmdList');
-CMDS.forEach(function (item) {
-  var row = document.createElement('div');
-  row.className = 'cmd-row';
-  var code = document.createElement('code');
-  code.textContent = item[0] + '：' + item[1];
-  var btn = document.createElement('button');
-  btn.className = 'copy-btn';
-  btn.textContent = '复制';
+Array.prototype.forEach.call(document.querySelectorAll('#profTabs button'), function (btn) {
   btn.addEventListener('click', function () {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(item[1]).then(function () { showToast('已复制：' + item[0]); })
-        .catch(function () { fallbackCopy(item[1], item[0]); });
-    } else {
-      fallbackCopy(item[1], item[0]);
-    }
+    Array.prototype.forEach.call(document.querySelectorAll('#profTabs button'), function (x) { x.classList.remove('on'); });
+    btn.classList.add('on'); renderProfile(btn.dataset.prof);
   });
-  row.appendChild(code);
-  row.appendChild(btn);
-  cmdBox.appendChild(row);
 });
-function fallbackCopy(text, label) {
-  try {
-    var ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    showToast('已复制：' + label);
-  } catch (e) {
-    showToast('复制失败，请手动长按复制');
-  }
-}
-
-// FAQ
-var FAQS = [
-  ['临时 Root 可以使用吗？', '可以。模块所有调参均为动态写入 sysfs/procfs 与系统设置，不修改系统分区。临时 Root 注入后在管理器点击启用或执行 ctl.sh enable 即可立即生效。'],
-  ['为什么手动锁成均衡/省电后，进游戏不会自动切性能？', '手动锁定档位会覆盖自动场景引擎。在调试页把档位切回「自动」，前台识别到游戏才会自动拉满性能档。'],
-  ['为什么游戏中温控不会因为 5G 基带误降频？', 'SmartGov 将 CPU/SoC 口径与全量传感器口径分开：日常温控仅看 CPU/GPU 热点（游戏放宽至 90°C），100°C 才触发全量传感器安全兜底。'],
-  ['如何彻底还原所有修改？', '在设置页点击「还原全部改动」，或执行 ctl.sh restore，系统会自动写回 backup.tsv 与 settings.bak 中保存的原值并清除 PPM 限频。']
-];
-var faqBox = document.getElementById('faqList');
-FAQS.forEach(function (item, idx) {
-  var wrap = document.createElement('div');
-  wrap.className = 'faq-item' + (idx === 0 ? ' open' : '');
-  var q = document.createElement('div');
-  q.className = 'faq-q';
-  q.textContent = item[0];
-  var arrow = document.createElement('span');
-  arrow.textContent = idx === 0 ? '−' : '+';
-  q.appendChild(arrow);
-  var a = document.createElement('div');
-  a.className = 'faq-a';
-  a.textContent = item[1];
-  wrap.appendChild(q);
-  wrap.appendChild(a);
-  wrap.addEventListener('click', function () {
-    var open = wrap.classList.toggle('open');
-    arrow.textContent = open ? '−' : '+';
-  });
-  faqBox.appendChild(wrap);
-});
+renderProfile('balanced');
 </script>
 </body>
 </html>
-```

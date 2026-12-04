@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>使用教程 — K70U SmartGov</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="nav-wrap">
+  <nav class="nav">
+    <a class="brand" href="index.html">
+      <span class="brand-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
+      SmartGov <small>v2.0.10</small>
+    </a>
+    <div class="nav-links"><a href="index.html">首页</a><a href="guide.html" class="act">使用教程</a><a href="changelog.html">更新日志</a><a href="faq.html">常见问题</a></div>
+    <button class="icon-btn" id="bTheme" title="切换深浅色" aria-label="切换主题">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+  </nav>
+  <div class="mob-nav"><a href="index.html">首页</a><a href="guide.html" class="act">使用教程</a><a href="changelog.html">更新日志</a><a href="faq.html">常见问题</a></div>
+</div>
+<main class="wrap">
+<div class="page-hd"><h1>使用教程</h1><p>4 步完成刷入部署、LSPosed 实时通道配置与常用终端诊断命令</p></div>
+
+<section class="card steps-card">
+  <div class="step"><span class="step-n">1</span><div><h3>刷入调度模块</h3><p>在 KernelSU / Magisk / APatch 中选择模块 ZIP 刷入并重启。若是临时 Root，覆盖刷入后会自动清理旧守护并立即拉起生效（也可执行 <code>ctl.sh enable</code>）。</p></div></div>
+  <div class="step"><span class="step-n">2</span><div><h3>安装控制 App</h3><p>安装 SmartGov Manager，按首次启动引导授予 Root 权限，即可在主页与调试页实时查看三簇频率、温度、功耗并切换档位。</p></div></div>
+  <div class="step"><span class="step-n">3</span><div><h3>可选启用 FgHook</h3><p>在 LSPosed 中勾选 <code>com.k70u.smartgov</code> 并启用「系统框架（android）」作用域，开启零 dumpsys 毫秒级游戏识别。</p></div></div>
+  <div class="step"><span class="step-n">4</span><div><h3>按需自定义规则</h3><p>默认 <code>auto</code> 档已调优；可在 App「调试」页为特定游戏或应用单独指定性能 / 省电策略。</p></div></div>
+</section>
+
+<section class="compat-grid">
+  <div class="card">
+    <h3 style="margin:0;font-size:15.5px">适配清单</h3>
+    <div class="compat-list">
+      <div class="compat-item"><b>Redmi K70 至尊版</b><span>代号 rothko / 2407FRK8EC</span></div>
+      <div class="compat-item"><b>Xiaomi 14T Pro</b><span>同平台 MT6989 天玑 9300+</span></div>
+      <div class="compat-item"><b>HyperOS 1 / 2 / 3</b><span>Android 14 / 15 / 16 通用</span></div>
+      <div class="compat-item"><b>机型安全守卫</b><span>非适配机型自动跳过写入</span></div>
+    </div>
+  </div>
+  <div class="card warn-card">
+    <h3>⚠ 防冲突提示</h3>
+    <p>请勿与 <b>Scene</b>、<b>Yc 调度</b> 等其他 CPU 限频/调速模块同时开启频率控制。搭配 ZenCore 等墓碑模块时，请关闭其「后台 CPU 限流」，仅保留冻结功能即可共存。</p>
+  </div>
+</section>
+
+<div class="sec-hd"><h2>常用终端命令</h2><span>点击按钮复制完整 su 命令</span></div>
+<section class="card"><div class="cmd-grid" id="cmdList"></div></section>
+<footer>
+  <div>K70U SmartGov · 专为 Redmi K70 至尊版打造 · 原作者 酷安@神策ovo</div>
+  <div class="ft-links">
+    <a href="https://github.com/leaves-body/K70U-SmartGov" target="_blank" rel="noopener">GitHub</a>
+    <a href="https://github.com/leaves-body/K70U-SmartGov/releases" target="_blank" rel="noopener">Releases</a>
+    <a href="https://github.com/leaves-body/K70U-SmartGov/issues" target="_blank" rel="noopener">反馈问题</a>
+  </div>
+</footer>
+<div class="toast" id="toast"></div>
+</main>
+<script src="common.js"></script>
+<script>
+var CMDS = [
+  ['查看完整状态', 'ctl.sh status', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh status'"],
+  ['只读节点自检', 'ctl.sh doctor', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh doctor'"],
+  ['导出诊断日志', 'ctl.sh dumplog', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh dumplog'"],
+  ['查看场景日志', 'ctl.sh log scene', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh log scene'"],
+  ['恢复被停用的模块', 'ctl.sh enable', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh enable'"],
+  ['一键还原全部', 'ctl.sh restore', "su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh restore'"]
+];
+var cmdBox = document.getElementById('cmdList');
+CMDS.forEach(function (item) {
+  var box = document.createElement('div'); box.className = 'cmd';
+  var top = document.createElement('div'); top.className = 'cmd-top';
+  var lb = document.createElement('span'); lb.className = 'cmd-lb'; lb.textContent = item[0];
+  var btn = document.createElement('button'); btn.className = 'copy-btn'; btn.textContent = '复制';
+  btn.addEventListener('click', function () { copyCmd(item[2], item[0]); });
+  top.appendChild(lb); top.appendChild(btn);
+  var code = document.createElement('code'); code.textContent = item[1]; code.title = item[2];
+  box.appendChild(top); box.appendChild(code); cmdBox.appendChild(box);
+});
+</script>
+</body>
+</html>
