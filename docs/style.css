@@ -19,6 +19,15 @@
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
+/* 点击/触摸不再闪蓝色矩形高亮（tap highlight + focus 轮廓） */
+*{-webkit-tap-highlight-color:transparent}
+a,button,.btn,.icon-btn,.seg button,.copy-btn,.mini-btn,.faq-item{
+  outline:none;-webkit-appearance:none;appearance:none;
+}
+a:focus-visible,button:focus-visible,.btn:focus-visible,.icon-btn:focus-visible,
+.seg button:focus-visible,.copy-btn:focus-visible,.mini-btn:focus-visible,.faq-item:focus-visible{
+  outline:2px solid var(--accent);outline-offset:2px;border-radius:8px;
+}
 body{
   margin:0;background:var(--bg);color:var(--fg);
   font-family:-apple-system,BlinkMacSystemFont,"MiSans","PingFang SC","Inter",sans-serif;
@@ -244,6 +253,68 @@ footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-betw
 .faq-item.open .faq-a{animation:popIn .22s ease both}
 .faq-q .arrow{transition:transform .2s cubic-bezier(.22,1,.36,1)}
 .faq-item.open .faq-q .arrow{transform:rotate(180deg)}
+/* 滚动进场动画 */
+@keyframes revealUp{
+  from{opacity:0;transform:translateY(22px)}
+  to{opacity:1;transform:translateY(0)}
+}
+@keyframes revealLeft{
+  from{opacity:0;transform:translateX(-18px)}
+  to{opacity:1;transform:translateX(0)}
+}
+.reveal,.reveal-l{will-change:transform,opacity}
+html.js-on .reveal{opacity:0}
+html.js-on .reveal.in{animation:revealUp .5s cubic-bezier(.22,1,.36,1) forwards}
+html.js-on .reveal-l{opacity:0}
+html.js-on .reveal-l.in{animation:revealLeft .5s cubic-bezier(.22,1,.36,1) forwards}
+/* 阶梯延迟：.reveal[data-d="1"~"5"] */
+.reveal[data-d="1"].in,.reveal-l[data-d="1"].in{animation-delay:.06s}
+.reveal[data-d="2"].in,.reveal-l[data-d="2"].in{animation-delay:.12s}
+.reveal[data-d="3"].in,.reveal-l[data-d="3"].in{animation-delay:.18s}
+.reveal[data-d="4"].in,.reveal-l[data-d="4"].in{animation-delay:.24s}
+.reveal[data-d="5"].in,.reveal-l[data-d="5"].in{animation-delay:.30s}
+
+/* 导航浮入 */
+.nav-wrap{animation:navDrop .45s cubic-bezier(.22,1,.36,1) both}
+@keyframes navDrop{
+  from{opacity:0;transform:translateY(-10px)}
+  to{opacity:1;transform:translateY(0)}
+}
+
+/* Hero 标题逐级浮入 */
+.hero-main .badge{animation:revealUp .5s cubic-bezier(.22,1,.36,1) .05s both}
+.hero h1{animation:revealUp .55s cubic-bezier(.22,1,.36,1) .12s both}
+.hero p{animation:revealUp .55s cubic-bezier(.22,1,.36,1) .2s both}
+.hero-btns{animation:revealUp .55s cubic-bezier(.22,1,.36,1) .28s both}
+.hero-stats{animation:revealUp .55s cubic-bezier(.22,1,.36,1) .36s both}
+.hero-side .mini-card{animation:revealUp .55s cubic-bezier(.22,1,.36,1) .3s both}
+.hero-side .mini-card:last-child{animation-delay:.42s}
+
+/* 按钮光泽扫过 + 按压反馈 */
+.btn.primary{position:relative;overflow:hidden}
+.btn.primary::after{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(105deg,transparent 30%,rgba(255,255,255,.32) 50%,transparent 70%);
+  transform:translateX(-120%);transition:transform .55s ease;pointer-events:none;
+}
+.btn.primary:hover::after{transform:translateX(120%)}
+.btn:active,.copy-btn:active,.icon-btn:active,.mini-btn:active,.seg button:active{transform:scale(.94);transition-duration:.08s}
+
+/* 步骤条圆点呼吸强调 */
+.step-n{transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .2s ease}
+.step:hover .step-n{transform:scale(1.12);box-shadow:0 4px 12px color-mix(in srgb,var(--accent) 35%,transparent)}
+
+/* 卡片 hover 细节 */
+.feat,.dl-card,.log-item,.faq-item,.cmd,.compat-item{
+  transition:transform .22s cubic-bezier(.22,1,.36,1),box-shadow .22s ease,border-color .2s ease;
+}
+.faq-item:hover,.cmd:hover,.compat-item:hover{border-color:color-mix(in srgb,var(--accent) 22%,var(--line))}
+.copy-btn:hover{background:var(--accent-soft);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,var(--line))}
+
+/* 下载按钮轻微浮动 */
+@keyframes floatY{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+.dl-card .btn.primary{animation:floatY 3.2s ease-in-out infinite}
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
+  .reveal,.reveal-l{opacity:1!important}
 }

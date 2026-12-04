@@ -4,7 +4,7 @@
 RUNDIR=/data/adb/k70u_smartgov
 
 ui_print "------------------------------------------"
-ui_print " K70U 智能省电流畅调度  v2.0.7"
+ui_print " K70U 智能省电流畅调度  v2.0.12"
 ui_print " 适配: rothko / MT6989 / 天玑 9300+"
 ui_print "------------------------------------------"
 
@@ -71,7 +71,7 @@ else
   ui_print " 保留已有配置（升级同步新增 ${added} 项默认参数）"
   # 温控阈值迁移：旧版默认值 -> v2.0.3 与「满血充电」等充电模块协同值
   # （升级保留旧配置时会把旧阈值带过来，导致修复失效，必须显式迁移）
-  for _kv in "CHG_THERMAL_C=42:46" "HARD_THERMAL_C=80:85" "HARD_THERMAL_GAME_C=86:90"; do
+  for _kv in "CHG_THERMAL_C=42:46" "HARD_THERMAL_C=80:85" "HARD_THERMAL_GAME_C=86:90" "THERMAL_GUARD_C=72:78"; do
     _k=${_kv%%=*}; _pair=${_kv#*=}; _old=${_pair%%:*}; _new=${_pair##*:}
     _cur=$(grep -m1 "^${_k}=" "$RUNDIR/config.cfg" 2>/dev/null | cut -d= -f2 | tr -d '\r')
     if [ "$_cur" = "$_old" ]; then
@@ -143,13 +143,32 @@ fi
 chmod 0644 "$RUNDIR/config.cfg" 2>/dev/null
 [ -f "$RUNDIR/app_profiles.cfg" ] || printf '# K70U SmartGov 分应用档位配置 (包名=performance|balanced|powersave)\n' > "$RUNDIR/app_profiles.cfg" 2>/dev/null
 chmod 0644 "$RUNDIR/app_profiles.cfg" 2>/dev/null
-# 清理旧版本可能被开机限频污染的 scaling_max_freq 备份记录
+# 保留 scaling_max_freq 原始快照，供退出限频时恢复；不再升级时主动丢弃。
+# 彻底移除旁路供电并自动解救可能被旧版卡住的充电节点
+for _cf in /sys/class/power_supply/battery/input_suspend; do
+  if [ -f "$_cf" ] && [ "$(cat "$_cf" 2>/dev/null | tr -d '\r')" = "1" ]; then
+    printf '0\n' > "$_cf" 2>/dev/null
+    ui_print " 已恢复被暂停的充电节点: $_cf"
+  fi
+done
+for _cf in /sys/class/power_supply/battery/charging_enabled /proc/mtk_battery_cmd/en_power_path; do
+  if [ -f "$_cf" ] && [ "$(cat "$_cf" 2>/dev/null | tr -d '\r')" = "0" ]; then
+    printf '1\n' > "$_cf" 2>/dev/null
+    ui_print " 已恢复被关闭的充电节点: $_cf"
+  fi
+done
+rm -f "$RUNDIR/bypass.state" 2>/dev/null
 if [ -f "$RUNDIR/backup.tsv" ]; then
-  grep -v 'scaling_max_freq|' "$RUNDIR/backup.tsv" > "$RUNDIR/backup.tsv.tmp" 2>/dev/null \
+  grep -vE 'input_suspend\||charging_enabled\||en_power_path\|' "$RUNDIR/backup.tsv" > "$RUNDIR/backup.tsv.tmp" 2>/dev/null \
     && mv -f "$RUNDIR/backup.tsv.tmp" "$RUNDIR/backup.tsv"
 fi
+if [ -f "$RUNDIR/config.cfg" ]; then
+  grep -vE '^BYPASS_(CHG|MIN_BATT|MAX_BATT)=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null \
+    && mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+fi
 echo 0 > "$RUNDIR/boot_count" 2>/dev/null
-rm -f "$RUNDIR/disabled" "$RUNDIR/scened.pid" 2>/dev/null
+rm -f "$RUNDIR/disabled" "$RUNDIR/scened.pid" "$MODPATH/disable" "/data/adb/modules/k70u_smartgov/disable" 2>/dev/null
+rmdir "$RUNDIR/scened.lock" 2>/dev/null
 
 # 安装器默认 0644，给脚本补执行权限
 for f in "$MODPATH"/bin/*.sh "$MODPATH"/action.sh "$MODPATH"/uninstall.sh \
@@ -166,5 +185,17 @@ ui_print " 配置文件: $RUNDIR/config.cfg"
 ui_print " 管理命令: su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh status'"
 ui_print " 管理器内点 Action 循环切档，WebUI 支持实时遥测与分应用策略"
 ui_print " 重要提醒: 请勿与 Scene 等调度工具同时开启频率控制（双路径会打架）"
+# 若当前已开机（如临时 Root 覆盖刷入），立即清理旧游离守护并拉起新版生效
+if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
+  sh "$MODPATH/bin/ctl.sh" daemon-stop >/dev/null 2>&1
+  sh "$MODPATH/bin/ctl.sh" enable >/dev/null 2>&1
+  ui_print " 已自动清理旧守护并重新启用（临时 Root 无需重启）"
+fi
+# v2.0.11 安装兜底：清除 guard 自动停用残留（缺失 service.sh 导致 boot_count 永不清零误停用）
+rm -f "$RUNDIR/disabled" 2>/dev/null
+rm -f "$MODPATH/disable" /data/adb/modules/k70u_smartgov/disable /data/adb/modules_update/k70u_smartgov/disable 2>/dev/null
+echo 0 > "$RUNDIR/boot_count" 2>/dev/null
+ui_print " 已清除停用标记（guard 误停用恢复）"
+
 ui_print " 首次安装建议重启一次；所有改动可一键还原"
 ui_print "------------------------------------------"

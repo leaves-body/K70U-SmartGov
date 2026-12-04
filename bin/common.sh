@@ -15,7 +15,6 @@ SLOG=$RUNDIR/log/scene.log
 STATE=$RUNDIR/state
 SCENE=$RUNDIR/scene
 PIDF=$RUNDIR/scened.pid
-BYPASS_STATE=$RUNDIR/bypass.state
 mkdir -p "$RUNDIR/log" 2>/dev/null
 [ -f "$CFG" ] || cp "$K70U_ROOT/config.cfg" "$CFG" 2>/dev/null
 [ -f "$APPCFG" ] || printf '# K70U SmartGov 分应用档位配置 (包名=performance|balanced|powersave)\n' > "$APPCFG" 2>/dev/null
@@ -31,8 +30,25 @@ read1() {
 # ---------- config ----------
 cfg_load() {
   [ -f "$CFG" ] || return 1
-  eval "$(sed -n 's/^[[:space:]]*\([A-Z][A-Z0-9_]*\)=\(.*\)$/export \1="\2"/p' "$CFG" 2>/dev/null \
-    | tr -d '\r' | sed 's/[`\\;]/ /g; s/\$//g')" 2>/dev/null
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _line=${_line%%$'\r'*}
+    case "$_line" in
+      ''|'#'*) continue ;;
+      *=*)
+        _k=${_line%%=*}
+        _k=$(printf '%s' "$_k" | tr -d ' \t')
+        case "$_k" in
+          [A-Z]*)
+            case "$_k" in
+              *[!A-Z0-9_]*) continue ;;
+            esac
+            _v=${_line#*=}
+            export "$_k=$_v"
+            ;;
+        esac
+        ;;
+    esac
+  done < "$CFG"
   return 0
 }
 cfg_load
@@ -44,6 +60,10 @@ cfg_get() {
 
 cfg_set() {
   k=$1
+  case "$k" in
+    PROFILE|SCENE_ENABLE|NIGHT_ENABLE|NIGHT_START|NIGHT_END|LOW_BATTERY|CHARGE_PROFILE|SCREEN_OFF_POWERSAVE|SCREEN_OFF_MAINT|GAME_BOOST|GAME_STICKY_S|GAME_PKGS|THERMAL_GUARD_C|HARD_THERMAL_C|HARD_THERMAL_GAME_C|HARD_THERMAL_ALL_C|CHG_THERMAL_C|BAL_PCT_BIG|BAL_PCT_MID|BAL_PCT_LITTLE|POW_PCT_BIG|POW_PCT_MID|POW_PCT_LITTLE|CPU_FLOOR_MHZ|PPM_LOCK|POWERSAVE_UP_RATE_US|GAME_UNLOCK_120|GAME_SUPPRESS_JOYOSE|GAME_REFRESH_HZ|REFRESH_ENABLE|REFRESH_POWERSAVE_HZ|ANIM_SCALE|SCAN_TWEAK|LOG_ENABLE|POLL_SCREEN_ON|POLL_SCREEN_OFF|CPUSET_SYSBG|REAPPLY_TICKS|GAME_SUSTAIN_ENABLE|GAME_SUSTAIN_BIG_PCT|GAME_SUSTAIN_MID_PCT|GAME_SUSTAIN_LITTLE_PCT|GAME_SUSTAIN_GPU_PCT|GPU_CTRL|GPU_POWERSAVE_PCT|GPU_BALANCED_PCT|GPU_GAME_MAX_MHZ) ;;
+    *) log warn "拒绝未知配置键: $k"; return 1 ;;
+  esac
   v=$(printf '%s' "$2" | tr -d '\r\n' | sed 's/[`\\;$]//g')
   [ -f "$CFG" ] || printf '# K70U SmartGov config\n' > "$CFG"
   if grep -q "^$k=" "$CFG" 2>/dev/null; then
@@ -57,6 +77,39 @@ cfg_set() {
 }
 
 # ---------- logging（轮转）----------
+# v2.0.12：安全事件（让位/拒绝/跳过）始终落盘，不依赖 LOG_ENABLE 开关
+warn_always() {
+  printf '%s [guard] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null
+  sz=$(wc -c < "$LOG" 2>/dev/null)
+  case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+  if [ "$sz" -gt 262144 ]; then
+    tail -n 400 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"
+  fi
+}
+
+# v2.0.12：我方写入记录（用于判断「当前值是否被他人压低」）
+# key 形如 cpu.policy0；值存 kHz 整数
+_mine_file() {
+  _mk=$(printf '%s' "$1" | tr '/.' '__')
+  printf '%s/mine.%s' "$RUNDIR" "$_mk"
+}
+mine_get() {
+  _mf=$(_mine_file "$1")
+  [ -f "$_mf" ] || return 1
+  IFS= read -r _mv < "$_mf" 2>/dev/null || return 1
+  _mv=${_mv%%$'\r'*}
+  case "$_mv" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$_mv"
+}
+mine_set() {
+  _mf=$(_mine_file "$1")
+  case "$2" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$2" > "$_mf" 2>/dev/null
+}
+mine_del() {
+  rm -f "$(_mine_file "$1")" 2>/dev/null
+}
+
 log() {
   [ "${LOG_ENABLE:-0}" = "1" ] || return 0
   tag=$1
@@ -91,62 +144,61 @@ device_ok() {
 # ---------- sysfs / procfs 写入（写前备份原值，零 awk 热路径）----------
 node_orig() {
   [ -f "$BAK" ] || return 1
-  line=$(grep -F -m1 "$1|" "$BAK" 2>/dev/null)
-  [ -n "$line" ] && [ "${line%%|*}" = "$1" ] && printf '%s' "${line#*|}"
+  awk -F'|' -v p="$1" '$1==p {sub(/^[^|]*\|/, ""); printf "%s", $0; exit}' "$BAK" 2>/dev/null
 }
 
 node_backup() {
-  n=$1
-  [ -f "$n" ] || return 1
-  if [ -f "$BAK" ] && grep -qF "$n|" "$BAK" 2>/dev/null; then
+  _bn=$1
+  [ -f "$_bn" ] || return 1
+  if [ -f "$BAK" ] && awk -F'|' -v p="$_bn" '$1==p {f=1; exit} END{exit !f}' "$BAK" 2>/dev/null; then
     return 0
   fi
-  IFS= read -r v < "$n" 2>/dev/null || return 0
-  v=${v%%$'\r'*}
-  [ -n "$v" ] || return 0
-  printf '%s|%s\n' "$n" "$v" >> "$BAK" 2>/dev/null
+  IFS= read -r _bv < "$_bn" 2>/dev/null || return 0
+  _bv=${_bv%%$'\r'*}
+  [ -n "$_bv" ] || return 0
+  printf '%s|%s\n' "$_bn" "$_bv" >> "$BAK" 2>/dev/null
 }
 
 node_backup_force() {
-  n=$1
-  v=$2
+  _fn=$1
+  _fv=$2
   if [ ! -f "$BAK" ]; then
-    printf '%s|%s\n' "$n" "$v" >> "$BAK" 2>/dev/null
+    printf '%s|%s\n' "$_fn" "$_fv" >> "$BAK" 2>/dev/null
     return 0
   fi
-  if grep -qF "$n|" "$BAK" 2>/dev/null; then
-    awk -F'|' -v p="$n" -v nv="$v" 'BEGIN{OFS="|"} $1==p{$2=nv} {print}' "$BAK" > "$BAK.tmp" 2>/dev/null \
+  if awk -F'|' -v p="$_fn" '$1==p {f=1; exit} END{exit !f}' "$BAK" 2>/dev/null; then
+    awk -F'|' -v p="$_fn" -v nv="$_fv" 'BEGIN{OFS="|"} $1==p{$2=nv} {print}' "$BAK" > "$BAK.tmp" 2>/dev/null \
       && mv -f "$BAK.tmp" "$BAK" 2>/dev/null
   else
-    printf '%s|%s\n' "$n" "$v" >> "$BAK" 2>/dev/null
+    printf '%s|%s\n' "$_fn" "$_fv" >> "$BAK" 2>/dev/null
   fi
   return 0
 }
 
 w() {
-  n=$1
+  _wn=$1
   shift
-  v="$*"
-  [ -f "$n" ] || return 1
-  IFS= read -r cur < "$n" 2>/dev/null || cur=''
-  cur=${cur%%$'\r'*}
-  [ "$cur" = "$v" ] && return 0
-  node_backup "$n"
-  printf '%s\n' "$v" > "$n" 2>/dev/null || return 1
-  log set "$n = $v"
+  _wv="$*"
+  [ -f "$_wn" ] || return 1
+  IFS= read -r _wcur < "$_wn" 2>/dev/null || _wcur=''
+  _wcur=${_wcur%%$'\r'*}
+  [ "$_wcur" = "$_wv" ] && return 0
+  node_backup "$_wn"
+  printf '%s\n' "$_wv" > "$_wn" 2>/dev/null || return 1
+  log set "$_wn = $_wv"
   return 0
 }
 
 rw() {
-  n=$1
+  _rn=$1
   [ -f "$BAK" ] || return 1
-  orig=$(node_orig "$n")
-  [ -n "$orig" ] || return 1
-  IFS= read -r cur < "$n" 2>/dev/null || cur=''
-  cur=${cur%%$'\r'*}
-  [ "$cur" = "$orig" ] && return 0
-  printf '%s\n' "$orig" > "$n" 2>/dev/null || return 1
-  log restore "$n = $orig"
+  _rorig=$(node_orig "$_rn")
+  [ -n "$_rorig" ] || return 1
+  IFS= read -r _rcur < "$_rn" 2>/dev/null || _rcur=''
+  _rcur=${_rcur%%$'\r'*}
+  [ "$_rcur" = "$_rorig" ] && return 0
+  printf '%s\n' "$_rorig" > "$_rn" 2>/dev/null || return 1
+  log restore "$_rn = $_rorig"
   return 0
 }
 
@@ -187,6 +239,15 @@ restore_settings() {
     fi
   done < "$SBAK"
   rm -f "$SBAK" 2>/dev/null
+  if [ -f "$RUNDIR/sf.locked" ]; then
+    service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1
+    rm -f "$RUNDIR/sf.locked" 2>/dev/null
+  fi
+  if [ -f "$RUNDIR/joyose.suppressed" ]; then
+    cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
+    cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+    rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+  fi
   log info "settings 已还原"
 }
 
@@ -212,7 +273,7 @@ restore_all() {
   # PPM 硬锁必须显式还原：ppm_set_max 不经过 w()/backup.tsv，
   # 不调 ppm_restore 会把限频永久留在内核里（v2.0.5 修复）
   ppm_restore
-  rm -f "$BYPASS_STATE" 2>/dev/null
+  rm -f "$RUNDIR/bypass.state" 2>/dev/null
   restore_settings
   log info "全部内核节点与系统设置已还原"
 }
@@ -288,15 +349,6 @@ batt_power_mw() {
   printf '%s' $(( (u * i) / 1000 ))
 }
 
-# ---------- 旁路供电 ----------
-bypass_node() {
-  for f in /sys/class/power_supply/battery/input_suspend \
-           /sys/class/power_supply/battery/charging_enabled \
-           /proc/mtk_battery_cmd/en_power_path; do
-    [ -f "$f" ] && { printf '%s' "$f"; return 0; }
-  done
-  return 1
-}
 
 bypass_set() {
   want=$1
@@ -346,18 +398,93 @@ ppm_clear_max() {
   printf '%s %s\n' "$1" -1 > "$PPM_MAX" 2>/dev/null
 }
 
+# v2.0.12：从节点文本解析出「簇号 频率」数字对，兼容三种常见读格式：
+#   ① [0] freq: 2000000      ② cluster 0: 2000000      ③ 0 2000000
+# 只存数字对，避免把可读描述文本原样写回导致写入失败。
+ppm_parse_line() {
+  # $1=原始行  → 输出 "idx freq"（无法解析则无输出）
+  _pl=$1
+  _pl=${_pl%%$'\r'*}
+  case "$_pl" in ''|*[!0-9A-Za-z:\[\].\ -]*) return 1 ;; esac
+  # 提取簇号：优先 [N] / cluster N / 行首 N
+  _pidx=''
+  case "$_pl" in
+    *\[*\]*)
+      _pt=${_pl#*[}; _pt=${_pt%%]*}
+      case "$_pt" in ''|*[!0-9]*) _pidx='' ;; *) _pidx=$_pt ;; esac
+      ;;
+  esac
+  if [ -z "$_pidx" ]; then
+    case "$_pl" in
+      *[Cc]luster*)
+        _pt=${_pl#*[Cc]luster}
+        _pt=${_pt# }
+        _pt=${_pt%%[!0-9]*}
+        case "$_pt" in ''|*[!0-9]*) _pidx='' ;; *) _pidx=$_pt ;; esac
+        ;;
+    esac
+  fi
+  # ③ 纯数字格式：行首第一个数字即簇号（"0 2000000"）
+  if [ -z "$_pidx" ]; then
+    _pt=${_pl%%[!0-9]*}
+    case "$_pt" in ''|*[!0-9]*) _pidx='' ;; *) _pidx=$_pt ;; esac
+  fi
+  # 提取频率：取本行最后一个 >=4 位或 -1 的数字（跳过簇号与单位噪声）
+  _pfreq=''
+  for _ptok in $_pl; do
+    _ptok=${_ptok#[:,]}
+    _ptok=${_ptok%,}
+    _ptok=${_ptok%%:*}; _ptok=${_ptok##*:}
+    case "$_ptok" in
+      -1) _pfreq=-1 ;;
+      *[!0-9]*) ;;
+      *)
+        if [ "${#_ptok}" -ge 4 ]; then
+          # 频率通常 >= 100000kHz；若为 5~7 位原样保留
+          _pfreq=$_ptok
+        fi
+        ;;
+    esac
+  done
+  [ -n "$_pidx" ] || return 1
+  [ -n "$_pfreq" ] || return 1
+  case "$_pidx" in *[!0-9]*) return 1 ;; esac
+  printf '%s %s\n' "$_pidx" "$_pfreq"
+  return 0
+}
+
 ppm_backup() {
   [ -f "$PPM_MAX" ] || return 0
   [ -f "$RUNDIR/ppm.saved" ] && return 0
-  cat "$PPM_MAX" 2>/dev/null > "$RUNDIR/ppm.saved"
+  # v2.0.12：存解析后的数字对（见 ppm_parse_line）
+  : > "$RUNDIR/ppm.saved" 2>/dev/null
+  while IFS= read -r _pb_line || [ -n "$_pb_line" ]; do
+    _pb_pair=$(ppm_parse_line "$_pb_line") || continue
+    printf '%s\n' "$_pb_pair" >> "$RUNDIR/ppm.saved" 2>/dev/null
+  done < "$PPM_MAX" 2>/dev/null
 }
 
 ppm_restore() {
-  [ -f "$RUNDIR/ppm.saved" ] || return 0
-  while IFS= read -r line; do
-    printf '%s\n' "$line" > "$PPM_MAX" 2>/dev/null
-  done < "$RUNDIR/ppm.saved"
-  rm -f "$RUNDIR/ppm.saved"
+  # v2.0.12：按备份的数字对逐簇还原原厂/其他模块设置的上限；
+  # 仅当备份缺失或一行都解析不出时才退回「解除本模块三簇上限」。
+  if [ -f "$PPM_MAX" ] && [ -s "$RUNDIR/ppm.saved" ]; then
+    _pr_n=0
+    while IFS= read -r _pr_line || [ -n "$_pr_line" ]; do
+      _pr_idx=${_pr_line%% *}
+      _pr_val=${_pr_line#* }
+      _pr_val=${_pr_val%% *}
+      case "$_pr_idx" in ''|*[!0-9]*) continue ;; esac
+      case "$_pr_val" in ''|*[!0-9-]*) continue ;; esac
+      printf '%s %s\n' "$_pr_idx" "$_pr_val" > "$PPM_MAX" 2>/dev/null
+      _pr_n=$((_pr_n + 1))
+    done < "$RUNDIR/ppm.saved"
+    [ "$_pr_n" -gt 0 ] && { rm -f "$RUNDIR/ppm.saved" 2>/dev/null; return 0; }
+  fi
+  # 无有效备份：只解除本模块可能设置的三簇上限（-1 = 不限制）
+  if [ -f "$PPM_MAX" ]; then
+    for _idx in 0 1 2; do printf '%s -1\n' "$_idx" > "$PPM_MAX" 2>/dev/null; done
+  fi
+  rm -f "$RUNDIR/ppm.saved" 2>/dev/null
 }
 
 # ===== 冲突检测：安装时查其他限频/调度模块 =====

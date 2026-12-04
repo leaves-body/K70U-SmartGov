@@ -35,3 +35,48 @@ function copyCmd(text, label) {
     } catch (e) { showToast('复制失败'); }
   }
 }
+
+// ===== 滚动进场动画：进入视口才播，卡片阶梯延迟 =====
+(function () {
+  var SEL = '.sec-hd,.card,.log-item,.faq-item,.dl-card,.feat,.step,.compat-item,.warn-card,.cmd-grid,.prof-grid,.prio-bar';
+  var nodes = [];
+  try { nodes = Array.prototype.slice.call(document.querySelectorAll(SEL)); } catch (e) { return; }
+  if (!nodes.length) return;
+  document.documentElement.classList.add('js-on');
+
+  // 降级：不支持 IO 直接全部显示
+  if (!('IntersectionObserver' in window)) {
+    nodes.forEach(function (el) { el.classList.add('in'); });
+    return;
+  }
+
+  // 同一父容器内的兄弟元素做阶梯延迟（data-d 1~5）
+  var byParent = new Map();
+  nodes.forEach(function (el) {
+    var p = el.parentNode;
+    if (!byParent.has(p)) byParent.set(p, 0);
+    var i = byParent.get(p);
+    if (i < 5) el.setAttribute('data-d', String(i + 1));
+    byParent.set(p, i + 1);
+  });
+
+  nodes.forEach(function (el) { el.classList.add('reveal'); });
+
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (!en.isIntersecting) return;
+      en.target.classList.add('in');
+      io.unobserve(en.target);
+    });
+  }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' });
+
+  nodes.forEach(function (el) {
+    var r = el.getBoundingClientRect();
+    // 首屏内的元素立即播（配合 hero 动画）
+    if (r.top < window.innerHeight * 0.92) {
+      el.classList.add('in');
+    } else {
+      io.observe(el);
+    }
+  });
+})();

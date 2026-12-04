@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # ==========================================================
 #  tune.sh <balanced|powersave|performance|boot>
-#  关键修复：uncap_freq 一律恢复到 cpuinfo_max_freq，绝不使用可能被开机/温控污染的 backup.tsv 限频值！
+#  退出封顶时恢复首次写入前快照，避免无条件写硬件最大值覆盖 OEM 当前有效限制。
 # ==========================================================
 MODDIR=${0%/*}
 export K70U_ROOT=$(dirname "$MODDIR")
@@ -9,7 +9,7 @@ export K70U_ROOT=$(dirname "$MODDIR")
 
 P=$1
 case "$P" in
-  balanced|powersave|performance|boot) ;;
+  balanced|powersave|performance|game_sustain|boot) ;;
   *) P=balanced ;;
 esac
 [ "$P" = "boot" ] && P=balanced
@@ -40,6 +40,10 @@ PRI=$(tail -n 1 "$PLIST" 2>/dev/null | awk '{print $2}')
 [ -z "$BIG" ] && BIG=$EFF
 [ -z "$EFF" ] && { log warn "未找到 cpufreq policy，跳过"; exit 0; }
 
+if ! is_on "$(cfg_get PPM_LOCK 1)" && [ -s "$RUNDIR/ppm.saved" ]; then
+  ppm_restore
+fi
+
 freq_list() {
   tr ' ' '\n' < "$1" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | uniq
 }
@@ -67,12 +71,75 @@ cap_pct() {
   case "$cur" in ''|*[!0-9]*) return 0 ;; esac
   [ "$cur" = "$target" ] && return 0
   [ "$target" -gt "$hwmax" ] && target=$hwmax
-  w "$p/scaling_max_freq" "$target"
+  # v2.0.12 让位：当前上限低于我方上次写入值 → 原厂温控/其他模块施加了更严格限制，
+  # 只收紧、不放宽，避免顶掉 OEM 动态上限（吸收 A 包思路，用 mine.* 保证每次生效）
+  # 「只收紧、不放宽」：我方目标是上限，若当前值已比目标更严格，
+  # 写 target 就等于放宽他人限制 → 一律让位（无 mine 记录的首次写入同样适用）
+  _mkey="cpu.${p##*/}"
+  _mine=$(mine_get "$_mkey")
+  if [ "$cur" -gt 0 ] && [ "$cur" -lt "$target" ]; then
+    if [ -n "$_mine" ]; then
+      warn_always "CPU 让位: ${p##*/} 当前 $((cur / 1000))MHz < 我方 $((_mine / 1000))MHz，保持原厂限制"
+    else
+      warn_always "CPU 让位: ${p##*/} 当前 $((cur / 1000))MHz 已低于目标 $((target / 1000))MHz，非我方限制，不放宽"
+    fi
+    return 0
+  fi
+  if w "$p/scaling_max_freq" "$target"; then
+    mine_set "$_mkey" "$target"
+  fi
 }
 
-# release_cap：解除封顶还原备份值（"只撤自己的帽"——厂商热控上限保留）
+gov_dir() {
+  _p=$1
+  IFS= read -r _g < "$_p/scaling_governor" 2>/dev/null || _g=''
+  _g=${_g%%$'\r'*}
+  for _d in "$_p/$_g" "$_p/sugov_ext" "$_p/schedutil" "$_p/sched_pixel"; do
+    [ -n "$_d" ] && [ -d "$_d" ] && { printf '%s' "$_d"; return 0; }
+  done
+  return 1
+}
+
+# release_cap：恢复首次写入前快照，避免越过 OEM Thermal 当前有效上限
 release_cap() {
-  rw "$1/scaling_max_freq"
+  _p=$1
+  _rkey="cpu.${_p##*/}"
+  # v2.0.12：只解除本模块加的限制。发现非我方设置的更严格限制时保持不动。
+  IFS= read -r _rcur < "$_p/scaling_max_freq" 2>/dev/null || _rcur=''
+  _rcur=${_rcur%%$'\r'*}
+  _rmine=$(mine_get "$_rkey")
+  if [ -n "$_rmine" ] && [ -n "$_rcur" ]; then
+    case "$_rcur" in *[!0-9]*) ;; *)
+      if [ "$_rcur" -gt 0 ] && [ "$_rcur" -lt "$_rmine" ]; then
+        warn_always "放宽让位: ${_p##*/} 当前 $((_rcur / 1000))MHz 低于我方记录，原厂限制优先"
+        mine_del "$_rkey"
+        return 0
+      fi
+      ;;
+    esac
+  elif [ -z "$_rmine" ] && [ -n "$_rcur" ]; then
+    # 无我方记录却存在限制 → 非本模块设置，不解除
+    IFS= read -r _rhw < "$_p/cpuinfo_max_freq" 2>/dev/null || _rhw=''
+    _rhw=${_rhw%%$'\r'*}
+    case "$_rcur:$_rhw" in *[!0-9:]*) ;; *)
+      if [ -n "$_rhw" ] && [ "$_rcur" -gt 0 ] && [ "$_rcur" -lt "$_rhw" ]; then
+        warn_always "放宽跳过: ${_p##*/} 存在非我方限制 $((_rcur / 1000))MHz，保持不动"
+        return 0
+      fi
+      ;;
+    esac
+  fi
+  # 恢复模块第一次写入前的节点值，而不是无条件写 cpuinfo_max_freq；
+  # 后者可能越过 OEM thermal 当前施加的有效上限。
+  _orig=$(node_orig "$_p/scaling_max_freq")
+  case "$_orig" in ''|*[!0-9]*) mine_del "$_rkey"; return 0 ;; esac
+  IFS= read -r _hwmax < "$_p/cpuinfo_max_freq" 2>/dev/null || _hwmax=$_orig
+  _hwmax=${_hwmax%%$'\r'*}
+  case "$_hwmax" in ''|*[!0-9]*) _hwmax=$_orig ;; esac
+  [ "$_orig" -gt "$_hwmax" ] 2>/dev/null && _orig=$_hwmax
+  w "$_p/scaling_max_freq" "$_orig"
+  mine_del "$_rkey"
+  return 0
 }
 
 # 兼容旧接口
@@ -87,6 +154,9 @@ apply_pol() {
   # 输入弹字、自动补全都是突发负载，1.5GHz 吃不住。回调到中间值：
   # 比 v2.0.5 省电（仍收 8-35%），比 v2.0.6 流畅（多留 300-500MHz 余量）。
   case "$P:$role" in
+    game_sustain:eff)   PCT=$(num "$(cfg_get GAME_SUSTAIN_LITTLE_PCT 100)") ;;
+    game_sustain:big)   PCT=$(num "$(cfg_get GAME_SUSTAIN_MID_PCT 90)") ;;
+    game_sustain:prime) PCT=$(num "$(cfg_get GAME_SUSTAIN_BIG_PCT 85)") ;;
     balanced:eff)     PCT=$(num "$(cfg_get BAL_PCT_LITTLE 92)") ;;
     balanced:big)     PCT=$(num "$(cfg_get BAL_PCT_MID 65)") ;;
     balanced:prime)   PCT=$(num "$(cfg_get BAL_PCT_BIG 60)") ;;
@@ -128,21 +198,26 @@ apply_pol() {
     [ -f "$d/rate_limit_us" ] && rw "$d/rate_limit_us"
   fi
 
+  case "$role" in
+    eff)   cidx=0 ;;
+    big)   cidx=1 ;;
+    prime) cidx=2 ;;
+    *)     cidx=0 ;;
+  esac
+
   if [ "$PCT" -lt 100 ]; then
     cap_pct "$p" "$PCT"
-    # PPM 第二道锁：厂商调度顶不穿（来自 Soc）
+    # PPM 第二道锁：厂商调度顶不穿（使用簇索引 0/1/2 与 kHz 单位）
     if is_on "$(cfg_get PPM_LOCK 1)"; then
       ppm_backup
-      pid=${p##*policy}
       IFS= read -r tgt < "$p/scaling_max_freq" 2>/dev/null || tgt=''
       tgt=${tgt%%$'\r'*}
-      case "$tgt" in ''|*[!0-9]*) ;; *) ppm_set_max "$pid" "$((tgt / 1000))" ;; esac
+      case "$tgt" in ''|*[!0-9]*) ;; *) ppm_set_max "$cidx" "$tgt" ;; esac
     fi
   else
     release_cap "$p"
     if is_on "$(cfg_get PPM_LOCK 1)"; then
-      pid=${p##*policy}
-      ppm_clear_max "$pid"
+      ppm_clear_max "$cidx"
     fi
   fi
 }
@@ -160,12 +235,18 @@ if [ "$FLOOR" -gt 0 ] && [ "$P" != "performance" ] && [ -d "$EFF" ]; then
   mx=${mx%%$'\r'*}
   case "$mx" in ''|*[!0-9]*) mx=0 ;; esac
   if [ "$mx" -gt 0 ] && [ "$mx" -lt $((FLOOR * 1000)) ]; then
-    w "$EFF/scaling_max_freq" "$((FLOOR * 1000))"
-    log set "A720 floor: ${EFF##*/} -> ${FLOOR}MHz"
-    # 同步 PPM 锁到地板值，防止 PPM 用旧的更低值继续压频
-    if is_on "$(cfg_get PPM_LOCK 1)"; then
-      pid=${EFF##*policy}
-      ppm_set_max "$pid" "$FLOOR"
+    # v2.0.12：地板属于「抬高」，若该值是原厂温控压下来的（非我方地板），不顶掉
+    _fmine=$(mine_get "floor.${EFF##*/}")
+    if [ -z "$_fmine" ] || [ "$mx" -lt "$_fmine" ]; then
+      warn_always "A720 地板让位: ${EFF##*/} 当前 $((mx / 1000))MHz 低于地板 ${FLOOR}MHz，原厂限制优先"
+    else
+      w "$EFF/scaling_max_freq" "$((FLOOR * 1000))"
+      mine_set "floor.${EFF##*/}" "$((FLOOR * 1000))"
+      log set "A720 floor: ${EFF##*/} -> ${FLOOR}MHz"
+      # 同步 PPM 锁到地板值（kHz），防止 PPM 用旧的更低值继续压频
+      if is_on "$(cfg_get PPM_LOCK 1)"; then
+        ppm_set_max 0 "$((FLOOR * 1000))"
+      fi
     fi
   fi
 fi
@@ -178,6 +259,7 @@ case "$P" in
   #   top-app 用 TMIN/LAT=1 保 UI 响应 + race-to-idle
   #   v2.0.7: TMIN 10->28——打字键盘卡的主因，uclamp.min=10 让调度器
   #   觉得前台"不需要性能"，弹字/补全都拿不到足够算力。28 保证输入秒响应。
+  game_sustain) TMIN=48; BMAX=130; BOOST=5; LAT=1; SBMAX=180 ;;
   balanced)    TMIN=28; BMAX=130; BOOST=0; LAT=1; SBMAX=180 ;;
   powersave)   TMIN=0;  BMAX=80;  BOOST=0; LAT=0; SBMAX=100 ;;
   performance) TMIN=64; BMAX=500; BOOST=15; LAT=1; SBMAX=500 ;;
@@ -235,13 +317,13 @@ apply_cpuset() {
     [ -f "$f" ] || continue
     case "$g" in
       background)
-        if [ "$P" = "performance" ]; then rw "$f"; else w "$f" "$range"; fi
+        if [ "$P" = "performance" ] || [ "$P" = "game_sustain" ]; then rw "$f"; else w "$f" "$range"; fi
         ;;
       system-background)
         dflt=$(cfg_get CPUSET_SYSBG "0-6")
         IFS= read -r cur < "$f" 2>/dev/null || cur=''
         cur=$(printf '%s' "$cur" | tr -d ' \r')
-        if [ "$P" = "performance" ]; then
+        if [ "$P" = "performance" ] || [ "$P" = "game_sustain" ]; then
           rw "$f"
         elif [ "$cur" != "$dflt" ]; then
           node_backup_force "$f" "$dflt"
@@ -260,6 +342,7 @@ apply_cpuset
 
 # ---- 3. Memory / writeback ----
 case "$P" in
+  game_sustain) SW=100; DWB=1500; DE=3000; VFS=100; RA=128 ;;
   balanced)    SW=100; DWB=1500; DE=3000; VFS=100; RA=128 ;;
   powersave)   SW=80;  DWB=3000; DE=6000; VFS=120; RA=64 ;;
   performance) SW=100; DWB=500;  DE=1500; VFS=80;  RA=256 ;;

@@ -57,13 +57,16 @@ daemon_start() {
 }
 
 daemon_stop() {
-  if [ -f "$PIDF" ]; then
-    pid=$(head -n 1 "$PIDF" 2>/dev/null | tr -d '\r')
-    if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] && grep -q scened "/proc/$pid/cmdline" 2>/dev/null; then
-      kill "$pid" 2>/dev/null
+  for _p in /proc/[0-9]*; do
+    _pid=${_p##*/}
+    [ "$_pid" = "$$" ] && continue
+    [ -r "$_p/cmdline" ] || continue
+    if tr '\0' ' ' < "$_p/cmdline" 2>/dev/null | grep -q 'scened\.sh'; then
+      kill "$_pid" 2>/dev/null
     fi
-    rm -f "$PIDF" 2>/dev/null
-  fi
+  done
+  rm -f "$PIDF" 2>/dev/null
+  rmdir "$RUNDIR/scened.lock" 2>/dev/null
   log info "守护进程已停止"
 }
 
@@ -104,6 +107,100 @@ apply_refresh() {
   printf '%s' "$p" > "$REFRESH_STAMP" 2>/dev/null
 }
 
+GAME_FPS_STAMP=$RUNDIR/gamefps.stamp
+restore_setting_key() {
+  _ns=$1; _k=$2; _key="${_ns}:${_k}"
+  [ -f "$SBAK" ] || return 0
+  _orig=$(awk -F'|' -v p="$_key" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
+  [ -n "$_orig" ] || return 0
+  if [ "$_orig" = "null" ]; then
+    settings delete "$_ns" "$_k" >/dev/null 2>&1
+  else
+    settings put "$_ns" "$_k" "$_orig" >/dev/null 2>&1
+  fi
+}
+
+# 从 SurfaceFlinger 探测目标刷新率对应的 0-based config index（与 Scene 锁 120Hz 原理一致）
+sf_find_mode_idx() {
+  _want=$1
+  dmps SurfaceFlinger 2>/dev/null | awk -v hz="$_want" '
+    /^[[:space:]]*[0-9]+:/ && /fps/ {
+      idx = $1; sub(/:.*/, "", idx)
+      if (match($0, /[0-9]+(\.[0-9]+)?[[:space:]]*fps/)) {
+        s = substr($0, RSTART, RLENGTH)
+        sub(/[[:space:]]*fps/, "", s)
+        f = int(s + 0.5)
+        if (f == hz + 0) { print idx; exit }
+      }
+    }'
+}
+
+apply_game_120() {
+  p=$1
+  [ -f "$RUNDIR/disabled" ] && return 0
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
+
+  # 仅正常性能游戏档锁 120Hz；进入热稳帧档时交还刷新率控制权给 OEM。
+  if [ "$p" = "performance" ] && is_on "$(cfg_get GAME_UNLOCK_120 1)"; then
+    ghz=$(num "$(cfg_get GAME_REFRESH_HZ 120)")
+    [ "$ghz" -lt 60 ] && ghz=120
+    [ "$ghz" -gt 144 ] && ghz=144
+
+    setg system min_refresh_rate "$ghz"
+    setg system peak_refresh_rate "$ghz"
+    setg secure user_refresh_rate "$ghz"
+    setg secure miui_refresh_rate "$ghz"
+    setg system POWER_PERFORMANCE_MODE_OPEN 1
+
+    # 默认不干预 Joyose：它可能承载 OEM 游戏/热管理策略。仅用户显式开启时才抑制。
+    if is_on "$(cfg_get GAME_SUPPRESS_JOYOSE 0)"; then
+      if [ ! -f "$RUNDIR/joyose.suppressed" ] || pgrep -f com.xiaomi.joyose >/dev/null 2>&1; then
+        cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND ignore >/dev/null 2>&1
+        cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1
+        am force-stop com.xiaomi.joyose >/dev/null 2>&1
+        touch "$RUNDIR/joyose.suppressed" 2>/dev/null
+      fi
+    elif [ -f "$RUNDIR/joyose.suppressed" ]; then
+      cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
+      cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+      rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+    fi
+
+    # SurfaceFlinger 1035 硬件刷新率锁（对抗 PowerKeeper 暗切 60Hz）
+    sf_idx=$(sf_find_mode_idx "$ghz")
+    case "$sf_idx" in
+      ''|*[!0-9]*) ;;
+      *)
+        service call SurfaceFlinger 1035 i32 "$sf_idx" >/dev/null 2>&1 && printf '%s
+' "$sf_idx" > "$RUNDIR/sf.locked" 2>/dev/null
+        ;;
+    esac
+    printf 'performance' > "$GAME_FPS_STAMP" 2>/dev/null
+  else
+    prev_gf=$(head -n 1 "$GAME_FPS_STAMP" 2>/dev/null | tr -d '
+')
+    if [ "$prev_gf" = "performance" ] || [ -f "$RUNDIR/sf.locked" ] || [ -f "$RUNDIR/joyose.suppressed" ]; then
+      if [ -f "$RUNDIR/sf.locked" ]; then
+        service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1
+        rm -f "$RUNDIR/sf.locked" 2>/dev/null
+      fi
+      restore_setting_key system min_refresh_rate
+      restore_setting_key system peak_refresh_rate
+      restore_setting_key system POWER_PERFORMANCE_MODE_OPEN
+      if ! is_on "$(cfg_get REFRESH_ENABLE 0)" || [ "$p" != "powersave" ]; then
+        restore_setting_key secure user_refresh_rate
+        restore_setting_key secure miui_refresh_rate
+      fi
+      if [ -f "$RUNDIR/joyose.suppressed" ]; then
+        cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
+        cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+        rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+      fi
+      rm -f "$GAME_FPS_STAMP" 2>/dev/null
+    fi
+  fi
+}
+
 do_settings() {
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || { printf 'framework 未就绪，跳过\n'; return 0; }
   a=$(cfg_get ANIM_SCALE 0)
@@ -131,19 +228,25 @@ do_telemetry() {
   pid=$(daemon_running 2>/dev/null || printf '')
   lock=$(cfg_get PROFILE auto)
   prof=$(cur_profile)
-  scr=$(field screen); [ -z "$scr" ] && scr=$(screen_state)
-  cap=$(field battery); [ -z "$cap" ] && cap=$(battery_cap)
-  chg=$(field charging); [ -z "$chg" ] && chg=$(battery_status)
+  scr=$(screen_state)
+  cap=$(battery_cap)
+  chg=$(battery_status)
   tr_out=$(temp_report)
   t_cpu=$(num "${tr_out%% *}")
   t_hard=$(num "${tr_out##* }")
   t_batt=$(num "$(batt_temp_c)")
   pmw=$(num "$(batt_power_mw)")
-  fg=$(field foreground); [ -z "$fg" ] && fg=none
+  fg=''
+  if [ -r /data/system/smartgov_fg ]; then
+    IFS= read -r _fl < /data/system/smartgov_fg 2>/dev/null || _fl=''
+    _fp=${_fl%%|*}
+    case "$_fp" in ''|*[!A-Za-z0-9._]*) ;; *) fg=$_fp ;; esac
+  fi
+  [ -z "$fg" ] && fg=$(field foreground)
+  [ -z "$fg" ] && fg=none
+  fgsrc=$(field fgsrc); [ -z "$fgsrc" ] && fgsrc=poll
   night=$(field night); [ -z "$night" ] && night=0
   hold=$(num "$(field game_hold)")
-  byp=0; bypass_active && byp=1
-  byp_node=$(bypass_node 2>/dev/null || printf '')
   gpu_b=$(gpu_brief)
 
   # 读取三簇实时频率
@@ -167,6 +270,10 @@ do_telemetry() {
     gc=$(grep -m1 'GPU.*OPP' /proc/gpufreqv2/gpufreq_status 2>/dev/null | grep -oE 'Freq:[[:space:]]*[0-9]+' | grep -oE '[0-9]+')
     [ -n "$gc" ] && gpu_cur=$((gc / 1000))
   fi
+  # v2.0.12：动态参考频率（失败退回 1300，避免遥测百分比失真）
+  gpu_ref=0
+  [ -f "$GPUSH" ] && gpu_ref=$(num "$(sh "$GPUSH" ref 2>/dev/null | head -n 1)")
+  [ "$gpu_ref" -le 0 ] && gpu_ref=1300
   if [ "$gpu_cur" -eq 0 ]; then
     for gd in /sys/class/devfreq/*; do
       [ -r "$gd/cur_freq" ] || continue
@@ -174,7 +281,7 @@ do_telemetry() {
         *[Gg][Pp][Uu]*|*[Mm][Aa][Ll][Ii]*)
           IFS= read -r gh < "$gd/cur_freq" 2>/dev/null || gh=''
           gh=${gh%%$'\r'*}
-          case "$gh" in ''|*[!0-9]*) ;; *) [ "$gh" -gt 100000 ] && gpu_cur=$((gh / 1000000)) || gpu_cur=$gh; break ;; esac
+          case "$gh" in ''|*[!0-9]*) ;; *) if [ "$gh" -gt 10000000 ]; then gpu_cur=$((gh / 1000000)); elif [ "$gh" -gt 10000 ]; then gpu_cur=$((gh / 1000)); else gpu_cur=$gh; fi; break ;; esac
           ;;
       esac
     done
@@ -186,7 +293,7 @@ do_telemetry() {
   [ -f "$BAK" ] && bak_n=$(wc -l < "$BAK" 2>/dev/null)
 
   printf '{'
-  printf '"version":"2.0.7",'
+  printf '"version":"2.0.12",'
   printf '"enabled":%s,' "$enabled"
   printf '"profile":"%s",' "$(json_esc "$prof")"
   printf '"locked":"%s",' "$(json_esc "$lock")"
@@ -199,12 +306,14 @@ do_telemetry() {
   printf '"temp_hard":%s,' "$t_hard"
   printf '"temp_batt":%s,' "$t_batt"
   printf '"foreground":"%s",' "$(json_esc "$fg")"
+  printf '"fgsrc":"%s",' "$(json_esc "$fgsrc")"
   printf '"night":%s,' "$(num "$night")"
   printf '"game_hold":%s,' "$hold"
-  printf '"bypass":%s,' "$byp"
-  printf '"bypass_supported":%s,' "$([ -n "$byp_node" ] && printf 1 || printf 0)"
+  printf '"reason":"%s",' "$(json_esc "$(field reason)")"
+  printf '"smartgov_thermal_state":"%s",' "$(json_esc "$(field smartgov_thermal_state)")"
   printf '"gpu_brief":"%s",' "$(json_esc "$gpu_b")"
   printf '"gpu_cur":%s,' "$gpu_cur"
+  printf '"gpu_ref":%s,' "$gpu_ref"
   printf '"gpu_lock":%s,' "$gpu_max_lock"
   printf '"backup_count":%s,' "$(num "$bak_n")"
   printf '"clusters":%s' "$clusters_json"
@@ -223,10 +332,8 @@ do_status() {
     auto) locknote='自动（场景引擎判定）' ;;
     *)    locknote="已锁定 $lock —— 游戏自动切档在此状态下不生效" ;;
   esac
-  byp_txt='未开启'
-  bypass_active && byp_txt='旁路供电生效中'
   printf '==========================================\n'
-  printf ' K70U 智能省电流畅调度  v2.0.7\n'
+  printf ' K70U 智能省电流畅调度  v2.0.12\n'
   printf '==========================================\n'
   printf ' 机型      : %s\n' "$dev"
   printf ' 模块状态  : %s\n' "$enabled"
@@ -236,7 +343,6 @@ do_status() {
   printf ' 屏幕/电量 : %s / %s%% (%s)\n' "$(field screen)" "$(field battery)" "$(field charging)"
   printf ' 温度/前台 : CPU %s°C / 电池 %s°C / %s\n' "$(field temp)" "$(field temp_batt)" "$(field foreground)"
   printf ' 夜间/游戏 : %s / %s（保持 %ss）\n' "$(field night)" "$(field game)" "$(field game_hold)"
-  printf ' 旁路供电  : %s\n' "$byp_txt"
   printf ' GPU 控制  : %s\n' "$(gpu_brief)"
   printf ' 已备份节点: %s 项（可一键还原）\n' "$n"
   printf ' 日志      : %s\n' "$LOG"
@@ -285,12 +391,10 @@ do_doctor() {
     printf '/dev/cpuset/system-background/cpus = %s（期望 0-6，收窄会导致下拉卡）\n' "$cur"
   fi
 
-  printf '\n--- 温度与电源/旁路 ---\n'
+  printf '\n--- 温度与电源 ---\n'
   tr_out=$(temp_report)
   printf 'CPU 口径: %s°C | 全量最高: %s°C | 电池: %s°C | 功率: %s mW\n' \
     "${tr_out%% *}" "${tr_out##* }" "$(batt_temp_c)" "$(batt_power_mw)"
-  bn=$(bypass_node 2>/dev/null)
-  printf '旁路节点: %s\n' "${bn:-未探测到}"
 
   printf '\n--- GPU ---\n'
   [ -f "$GPUSH" ] && sh "$GPUSH" status
@@ -315,6 +419,7 @@ do_apps() {
       ;;
     set)
       [ -z "$pkg" ] && { printf '用法: ctl.sh apps set <pkg> <performance|balanced|powersave>\n'; return 1; }
+      printf '%s' "$pkg" | grep -qE '^[A-Za-z0-9._-]+$' || { printf '无效包名: %s\n' "$pkg"; return 1; }
       case "$mode" in
         performance|balanced|powersave) ;;
         *) printf '无效档位: %s\n' "$mode"; return 1 ;;
@@ -327,6 +432,7 @@ do_apps() {
       ;;
     del)
       [ -z "$pkg" ] && return 1
+      printf '%s' "$pkg" | grep -qE '^[A-Za-z0-9._-]+$' || return 1
       [ -f "$APPCFG" ] || return 0
       awk -F'=' -v p="$pkg" '$1!=p {print}' "$APPCFG" > "$APPCFG.tmp" 2>/dev/null && mv -f "$APPCFG.tmp" "$APPCFG"
       printf '已移除 %s 的独立策略\n' "$pkg"
@@ -349,14 +455,6 @@ case "$CMD" in
     do_apps "$@"
     ;;
 
-  bypass)
-    case "$ARG" in
-      on)  bypass_set on && printf '旁路供电已开启\n' || printf '当前内核不支持或写入失败\n' ;;
-      off) bypass_set off && printf '旁路供电已关闭（恢复充电）\n' || printf '恢复失败\n' ;;
-      *)   printf '节点: %s | 状态: %s\n' "$(bypass_node 2>/dev/null || printf '不支持')" "$(bypass_active && printf '开启' || printf '关闭')" ;;
-    esac
-    ;;
-
   apply)
     [ -f "$RUNDIR/disabled" ] && { printf '模块已停用\n'; exit 0; }
     case "$ARG" in
@@ -364,6 +462,7 @@ case "$CMD" in
       *) p=$ARG ;;
     esac
     sh "$TUNE" "$p"
+    apply_game_120 "$p"
     apply_refresh "$p"
     ;;
 
@@ -379,6 +478,7 @@ case "$CMD" in
   auto|balanced|powersave|performance)
     cfg_set PROFILE "$CMD"
     sh "$TUNE" "$CMD"
+    apply_game_120 "$CMD"
     apply_refresh "$CMD"
     printf '配置档位已锁定为: %s\n' "$CMD"
     [ "$CMD" != "auto" ] && printf '注意: 锁定档位后「前台游戏/分应用自动切档」不再生效，需要自动请切回 auto\n'
@@ -396,10 +496,12 @@ case "$CMD" in
     cfg_set PROFILE "$nxt"
     if [ "$nxt" = "auto" ]; then
       sh "$TUNE" balanced
+      apply_game_120 balanced
       apply_refresh balanced
       printf '已切回: auto（场景自动，守护进程会按需调档）\n'
     else
       sh "$TUNE" "$nxt"
+      apply_game_120 "$nxt"
       apply_refresh "$nxt"
       printf '已切换档位: %s\n' "$nxt"
     fi
@@ -448,7 +550,6 @@ case "$CMD" in
 
   restore)
     daemon_stop
-    bypass_active && bypass_set off >/dev/null 2>&1
     restore_all
     rm -f "$REFRESH_STAMP" "$RUNDIR/gpu.state" 2>/dev/null
     printf '已还原全部内核节点与系统设置\n'
@@ -456,7 +557,6 @@ case "$CMD" in
 
   disable)
     daemon_stop
-    bypass_active && bypass_set off >/dev/null 2>&1
     restore_all
     rm -f "$REFRESH_STAMP" "$RUNDIR/gpu.state" 2>/dev/null
     touch "$RUNDIR/disabled" 2>/dev/null
@@ -466,6 +566,7 @@ case "$CMD" in
   enable)
     rm -f "$RUNDIR/disabled" "$K70U_ROOT/disable" "$REFRESH_STAMP" 2>/dev/null
     sh "$TUNE" balanced >/dev/null 2>&1
+    apply_game_120 balanced
     apply_refresh balanced
     daemon_start
     printf '模块已启用\n'
@@ -484,7 +585,7 @@ case "$CMD" in
       cat "$K70U_ROOT/module.prop" 2>/dev/null
       echo
       echo "----------------------- 当前状态 -----------------------"
-      sh "$CTL" status 2>/dev/null
+      do_status 2>/dev/null
       echo
       echo "----------------------- 配置 config.cfg -----------------------"
       cat "$RUNDIR/config.cfg" 2>/dev/null
@@ -542,14 +643,13 @@ case "$CMD" in
     ;;
 
   *)
-    printf 'K70U 智能省电流畅调度 v2.0.7\n'
+    printf 'K70U 智能省电流畅调度 v2.0.12\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'
     printf '  doctor              自检：打印本机实际节点/governor/温度口径\n'
     printf '  gpu [set <MHz>|pct <0-100>|release|status]  GPU 限频\n'
     printf '  apps [list|pkgs|set <pkg> <mode>|del <pkg>] 分应用策略\n'
-    printf '  bypass [on|off|status]                      旁路供电控制\n'
     printf '  cycle               循环切换档位（Action 按钮调用）\n'
     printf '  auto|balanced|powersave|performance   锁定档位\n'
     printf '  apply <profile>     应用档位（不修改配置）\n'

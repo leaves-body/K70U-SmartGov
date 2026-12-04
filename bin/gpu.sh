@@ -29,7 +29,7 @@ gpu_opp_mhz() {
     out=$(tr ' ' '\n' < "$d/available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | \
       while read -r h; do
         case "$h" in *[!0-9]*) continue ;; esac
-        if [ "$h" -gt 100000 ]; then printf '%s\n' $((h / 1000000)); else printf '%s\n' "$h"; fi
+        if [ "$h" -gt 10000000 ]; then printf '%s\n' $((h / 1000000)); elif [ "$h" -gt 10000 ]; then printf '%s\n' $((h / 1000)); else printf '%s\n' "$h"; fi
       done | sort -n | uniq)
     [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
   fi
@@ -57,7 +57,7 @@ gpu_cur_mhz() {
     h=${h%%$'\r'*}
     case "$h" in
       ''|*[!0-9]*) ;;
-      *) if [ "$h" -gt 100000 ]; then printf '%s' $((h / 1000000)); else printf '%s' "$h"; fi; return 0 ;;
+      *) if [ "$h" -gt 10000000 ]; then printf '%s' $((h / 1000000)); elif [ "$h" -gt 10000 ]; then printf '%s' $((h / 1000)); else printf '%s' "$h"; fi; return 0 ;;
     esac
   fi
   return 1
@@ -226,6 +226,13 @@ gpu_apply_profile() {
   p=$1
   is_on "$(cfg_get GPU_CTRL 1)" || return 0
   case "$p" in
+    game_sustain)
+      pct=$(num "$(cfg_get GAME_SUSTAIN_GPU_PCT 90)")
+      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then gpu_release; return 0; fi
+      m=$(pct_to_mhz "$pct")
+      case "$m" in ''|*[!0-9]*) gpu_release; return 0 ;; esac
+      gpu_apply_max "$m"
+      ;;
     performance)
       g=$(num "$(cfg_get GPU_GAME_MAX_MHZ 0)")
       if [ "$g" -gt 0 ]; then gpu_apply_max "$g"; else gpu_release; fi
@@ -233,14 +240,14 @@ gpu_apply_profile() {
     balanced)
       # v2.0.7 均衡档 GPU 限频 85%：75% 会让键盘弹字/动画掉帧，85% 流畅且仍省电
       pct=$(num "$(cfg_get GPU_BALANCED_PCT 85)")
-      [ "$pct" -le 0 ] && { gpu_release; return 0; }
+      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then gpu_release; return 0; fi
       m=$(pct_to_mhz "$pct")
       case "$m" in ''|*[!0-9]*) gpu_release; return 0 ;; esac
       gpu_apply_max "$m"
       ;;
     powersave)
       pct=$(num "$(cfg_get GPU_POWERSAVE_PCT 55)")
-      [ "$pct" -le 0 ] && { gpu_release; return 0; }
+      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then gpu_release; return 0; fi
       m=$(pct_to_mhz "$pct")
       case "$m" in ''|*[!0-9]*) gpu_release; return 0 ;; esac
       gpu_apply_max "$m"
@@ -280,11 +287,27 @@ do_status() {
 
 CMD=${1:-status}
 case "$CMD" in
+
+  ref)
+    # v2.0.12：动态参考频率（最大可用档），供遥测算百分比，替代硬编码 1300
+    _rmx=0
+    for _rf in $(gpu_opp_mhz 2>/dev/null); do
+      case "$_rf" in ''|*[!0-9]*) continue ;; esac
+      [ "$_rf" -gt "$_rmx" ] && _rmx=$_rf
+    done
+    printf '%s\n' "$_rmx"
+    ;;
   status)  do_status ;;
   set)     gpu_apply_max "$2" ;;
   pct)
-    m=$(pct_to_mhz "$2")
-    case "$m" in ''|*[!0-9]*) printf 'GPU: 百分比换算失败\n' ;; *) gpu_apply_max "$m" ;; esac
+    p_val=$(num "$2")
+    if [ "$p_val" -le 0 ] || [ "$p_val" -ge 100 ]; then
+      printf 'manual\n' > "$GUI" 2>/dev/null
+      gpu_release
+    else
+      m=$(pct_to_mhz "$p_val")
+      case "$m" in ''|*[!0-9]*) printf 'GPU: 百分比换算失败\n' ;; *) gpu_apply_max "$m" ;; esac
+    fi
     ;;
   apply)   gpu_apply_profile "$2" ;;
   release)
