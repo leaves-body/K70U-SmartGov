@@ -12,7 +12,7 @@
   <nav class="nav">
     <a class="brand" href="index.html">
       <span class="brand-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
-      SmartGov <small>v2.0.13</small>
+      SmartGov <small>v2.1.0</small>
     </a>
     <div class="nav-links"><a href="index.html">首页</a><a href="guide.html">使用教程</a><a href="changelog.html" class="act">更新日志</a><a href="faq.html">常见问题</a></div>
     <button class="icon-btn" id="bTheme" title="切换深浅色" aria-label="切换主题">
@@ -24,7 +24,13 @@
 <main class="wrap">
 <div class="page-hd"><h1>更新日志</h1><p>模块与 SmartGov Manager 管理器版本演进记录</p></div>
 <section class="log-list">
-  <div class="log-item"><div class="log-ver latest">v2.0.13</div><div class="log-body"><h3>修游戏锁 60 帧 + 保存不生效</h3><p>移除游戏刷新率强制接管（与 HyperOS 显示策略冲突反而锁 60 帧），交还系统管理并自动迁移旧配置；配置写入加锁 + 原子替换 + 写后校验，管理器保存后回读核对；补内核节点写入白名单。</p></div></div>
+  <div class="log-item"><div class="log-ver latest">v2.1.0</div><div class="log-body"><h3>CPU/PPM 温控协同重构 · 状态恢复更准确</h3><p>围栏改为只管理显示策略（120Hz 重申 + SF 模式锁），不再反击 CPU/PPM，避免覆盖稳帧限频与对抗原厂温控；PPM 按簇恢复首次写入前的原值；配置写入增加字段级校验（越界参数拒绝落盘）。配套 App v0.8.0：新增「游戏显示硬锁」开关。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.18</div><div class="log-body"><h3>修日常小卡 + 高功耗（粘滞/围栏收敛）</h3><p>游戏粘滞期只保刷新率不顶 CPU、3 倍速衰减更快回均衡降温；电池过热不再跟原厂温控硬顶频率；围栏瘦身：SF 锁/PPM 写入按需执行，消除周期性掉帧。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.17</div><div class="log-body"><h3>修「拨开关关模块不还原」</h3><p>统一停用判定（覆盖管理器开关 / 待卸载标记），检测到停用先全量还原再退出，拨开关最迟 5 秒内生效，不再残留锁频。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.16</div><div class="log-body"><h3>修游戏周期性掉帧 · 恢复 LTPO 变刷</h3><p>围栏不再强制 min_refresh_rate（min=peak 锁死变刷导致小窗/状态栏内容抖动）；settings 哨兵检查使围栏常态零开销。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.15</div><div class="log-body"><h3>根治游戏一直锁 60 帧</h3><p>刷新率防御与温度解耦（游戏 CPU 常年 80°C+，旧围栏从不停手等于从不防御）；SF 显示模式硬锁回归带安全门；备份防污染：被压过的 60 不再当原值写回；game_sustain 稳帧档持续护航。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.14</div><div class="log-body"><h3>根治性能档 CPU/PPM 死锁低频</h3><p>解除封顶顺序修正（先解 PPM 硬锁再写频率）；让位低频不再焊死进 PPM；释放回硬件满血而非陈旧快照；GPU 写后回读校验。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.0.13</div><div class="log-body"><h3>修游戏锁 60 帧 + 保存不生效</h3><p>移除游戏刷新率强制接管（与 HyperOS 显示策略冲突反而锁 60 帧），交还系统管理并自动迁移旧配置；配置写入加锁 + 原子替换 + 写后校验，管理器保存后回读核对；补内核节点写入白名单。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.12</div><div class="log-body"><h3>安全与恢复加固</h3><p>PPM 原始状态真正按备份还原（兼容三种节点格式）；CPU 封顶改「只收紧、不放宽」，原厂温控压频时自动让位；GPU 遥测改用动态参考频率；guard 触发时保存现场快照。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.11</div><div class="log-body"><h3>原厂温控优先 · 游戏稳帧档</h3><p>充电电池温控前置；游戏过热进入 game_sustain 温和稳帧档（参数可配）；默认不抑制 Joyose；手动锁档不再绕过温度保护。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.10</div><div class="log-body"><h3>启动链自愈 · 游戏 120Hz 护航 · 彻底移除旁路充电</h3><p>补齐启动脚本并优化 bootloop 计数阈值；加入 SurfaceFlinger 1035 游戏自动锁 120Hz 与 Joyose 限帧压制；修复内核写入函数变量覆盖及多守护并发竞态；配套 App 升级至 v0.6.8（HyperIsland 排版 + 常驻 Shell 低延迟遥测 + 首次启动新手引导）。</p></div></div>
