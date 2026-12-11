@@ -43,14 +43,14 @@ daemon_running() {
 }
 
 daemon_start() {
-  [ -f "$RUNDIR/disabled" ] && return 0
+  module_disabled && return 0
   is_on "$(cfg_get SCENE_ENABLE 1)" || return 0
   if daemon_running >/dev/null 2>&1; then return 0; fi
   [ -f "$SCENED" ] || return 1
   if command -v nohup >/dev/null 2>&1; then
-    nohup sh "$SCENED" >/dev/null 2>&1 &
+    nohup sh "$SCENED" </dev/null >/dev/null 2>&1 &
   else
-    sh "$SCENED" >/dev/null 2>&1 &
+    sh "$SCENED" </dev/null >/dev/null 2>&1 &
   fi
   sleep 1
   log info "守护进程已拉起"
@@ -74,7 +74,7 @@ REFRESH_STAMP=$RUNDIR/refresh.stamp
 apply_refresh() {
   p=$1
   is_on "$(cfg_get REFRESH_ENABLE 0)" || return 0
-  [ -f "$RUNDIR/disabled" ] && return 0
+  module_disabled && return 0
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
 
   prev=$(head -n 1 "$REFRESH_STAMP" 2>/dev/null | tr -d '\r')
@@ -113,6 +113,17 @@ restore_setting_key() {
   [ -f "$SBAK" ] || return 0
   _orig=$(awk -F'|' -v p="$_key" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
   [ -n "$_orig" ] || return 0
+  # v2.0.15 防备份污染：刷新率原值若 <=60（被 PowerKeeper 压过时抓的），删除交还系统默认，绝不写回锁 60
+  case "$_k" in
+    min_refresh_rate|peak_refresh_rate|user_refresh_rate|miui_refresh_rate)
+      _oi=${_orig%%.*}
+      case "$_oi" in ''|*[!0-9]*) _oi=0 ;; esac
+      if [ "$_orig" = "null" ] || [ "$_oi" -le 60 ]; then
+        settings delete "$_ns" "$_k" >/dev/null 2>&1
+        return 0
+      fi
+      ;;
+  esac
   if [ "$_orig" = "null" ]; then
     settings delete "$_ns" "$_k" >/dev/null 2>&1
   else
@@ -135,10 +146,13 @@ sf_find_mode_idx() {
     }'
 }
 
-apply_game_120() {
-  # v2.0.13: 不再接管游戏刷新率，也不调用未验证的 SurfaceFlinger Binder 事务。
-  # 清理旧版可能留下的锁定，并将刷新率控制权交还 HyperOS。
-  p=$1
+# ---------- 显示策略围栏（v2.1.0：不再反击 CPU/PPM 温控） ----------
+# PowerKeeper 会在游戏场景压 CPU 上限（实测 CPU 仅 69°C 也把 X4 压到 600MHz）并暗切 60Hz，
+# 我方「只收紧不放宽」原则全盘让位，导致游戏锁 60 帧、Scene 强制 120 也被拉回。
+# 对策：温度安全区（<THERMAL_GUARD_C）内顶回 CPU 上限并重申显示刷新率；
+# 温度越线立即停手还原，交还 OEM 温控（真热保护不变）。不再使用旧版 SF 1035 硬锁
+# （行号与模式配置号不一致，曾把 60Hz 当 120Hz 锁死）。
+perf_unfence() {
   prev_gf=$(head -n 1 "$GAME_FPS_STAMP" 2>/dev/null | tr -d '\r\n')
   if [ "$prev_gf" = "performance" ] || [ -f "$RUNDIR/sf.locked" ]; then
     if [ -f "$RUNDIR/sf.locked" ]; then
@@ -156,6 +170,92 @@ apply_game_120() {
     cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
     cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
     rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+  fi
+}
+
+perf_fence() {
+  # $1=full / refresh；两种模式均只维护显示策略，不触碰 CPU/PPM
+  _pf_mode=${1:-full}
+  module_disabled && return 0
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
+  # v2.1.0：围栏仅维护显示策略，不反写 CPU scaling_max_freq，也不清除 PPM。
+  # 旧围栏会覆盖 game_sustain 限频，并可能对抗 PowerKeeper/内核温控。
+  # CPU/PPM 统一由 tune.sh 管理：只收紧、不放宽，原厂温控始终优先。
+  # 3) 显示：重申刷新率（当前值不同才写；备份防污染：只备份 >60 的可信原值，
+  #    当前已被压到 <=60 时记 null，退出时删除交还系统默认，绝不把 60 写回去）
+  _pf_hz=$(num "$(cfg_get PERF_LOCK_HZ 120)")
+  if [ "$_pf_hz" -ge 60 ] && [ "$_pf_hz" -le 165 ]; then
+    # v2.0.16 瘦身+防抖：① 不再强制 min_refresh_rate（min=peak=120 锁死
+    # LTPO 变刷，游戏+小窗/状态栏混合帧率内容必抖）；② 哨兵检查：peak 与
+    # miui 两键都正确就跳过其余查询写入，围栏常态零 settings fork
+    _pf_s1=$(settings get system peak_refresh_rate 2>/dev/null | tr -d '\r'); _pf_s1=${_pf_s1%%.*}
+    _pf_s2=$(settings get secure miui_refresh_rate 2>/dev/null | tr -d '\r'); _pf_s2=${_pf_s2%%.*}
+    if [ "$_pf_s1" = "$_pf_hz" ] && [ "$_pf_s2" = "$_pf_hz" ] && [ -f "$GAME_FPS_STAMP" ]; then
+      _pf_settings_ok=1
+    else
+      _pf_settings_ok=0
+    fi
+    if [ "$_pf_settings_ok" != "1" ]; then
+    for _pf_k in "system:peak_refresh_rate" "secure:user_refresh_rate" "secure:miui_refresh_rate"; do
+      _pf_ns=${_pf_k%%:*}
+      _pf_key=${_pf_k#*:}
+      _pf_cur=$(settings get "$_pf_ns" "$_pf_key" 2>/dev/null | tr -d '\r')
+      _pf_curi=${_pf_cur%%.*}
+      case "$_pf_curi" in ''|*[!0-9]*) _pf_curi=0 ;; esac
+      if [ "$_pf_curi" != "$_pf_hz" ]; then
+        _pf_old=''
+        [ -f "$SBAK" ] && _pf_old=$(awk -F'|' -v p="$_pf_k" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
+        if [ -z "$_pf_old" ]; then
+          if [ -z "$_pf_cur" ] || [ "$_pf_cur" = "null" ] || [ "$_pf_curi" -le 60 ]; then
+            printf '%s|null\n' "$_pf_k" >> "$SBAK" 2>/dev/null
+          else
+            printf '%s|%s\n' "$_pf_k" "$_pf_cur" >> "$SBAK" 2>/dev/null
+          fi
+        fi
+        settings put "$_pf_ns" "$_pf_key" "$_pf_hz" >/dev/null 2>&1
+        log set "$_pf_key -> ${_pf_hz}Hz（重申）"
+      fi
+    done
+    # min_refresh_rate 交还系统（旧版强制过的值在此清掉，恢复 LTPO 变刷）
+    _pf_min=$(settings get system min_refresh_rate 2>/dev/null | tr -d '\r')
+    if [ -n "$_pf_min" ] && [ "$_pf_min" != "null" ]; then
+      settings delete system min_refresh_rate >/dev/null 2>&1
+    fi
+    fi
+    printf 'performance' > "$GAME_FPS_STAMP" 2>/dev/null
+    # 4) SurfaceFlinger 显示模式硬锁（GAME_SF_LOCK，默认开）：settings 键强制不了
+    #    实际显示模式，Joyose 按应用压模式时只有 SF 1035 能顶住（Scene 同原理）。
+    #    安全门：探测到目标 Hz 模式且索引 <16 才锁；探测失败只靠 settings，不乱锁。
+    if is_on "$(cfg_get GAME_SF_LOCK 1)"; then
+      # v2.0.16 瘦身：已锁定时整段跳过——旧版每 3 秒全量 dumpsys
+      # SurfaceFlinger 探测索引，抢合成器锁，拉状态栏/开小窗时必掉帧。
+      # SF 1035 锁一旦设上持续生效，只需每局游戏探测锁定一次。
+      _pf_locked=$(head -n 1 "$RUNDIR/sf.locked" 2>/dev/null | tr -d '\r\n')
+      case "$_pf_locked" in ''|*[!0-9]*)
+        _pf_idx=$(sf_find_mode_idx "$_pf_hz")
+        case "$_pf_idx" in ''|*[!0-9]*) _pf_idx='' ;; esac
+        if [ -n "$_pf_idx" ] && [ "$_pf_idx" -lt 16 ]; then
+          service call SurfaceFlinger 1035 i32 "$_pf_idx" >/dev/null 2>&1
+          printf '%s' "$_pf_idx" > "$RUNDIR/sf.locked" 2>/dev/null
+          log set "SurfaceFlinger 模式锁 -> idx $_pf_idx (${_pf_hz}Hz)"
+        fi
+        ;;
+      esac
+    fi
+  fi
+  return 0
+}
+
+apply_game_120() {
+  p=$1
+  module_disabled && return 0
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
+  # v2.0.15：game_sustain（游戏高温稳帧档）同样是打游戏，必须继续围栏，
+  # 旧版只认 performance，一进 sustain 就还原刷新率交还 60Hz
+  if [ "$p" = "performance" ] || [ "$p" = "game_sustain" ]; then
+    perf_fence
+  else
+    perf_unfence
   fi
   return 0
 }
@@ -183,7 +283,7 @@ json_esc() {
 # 实时遥测 JSON（供 WebUI 使用，不依赖中文正则解析）
 do_telemetry() {
   enabled=1
-  [ -f "$RUNDIR/disabled" ] && enabled=0
+  module_disabled && enabled=0
   pid=$(daemon_running 2>/dev/null || printf '')
   lock=$(cfg_get PROFILE auto)
   prof=$(cur_profile)
@@ -229,7 +329,7 @@ do_telemetry() {
     gc=$(grep -m1 'GPU.*OPP' /proc/gpufreqv2/gpufreq_status 2>/dev/null | grep -oE 'Freq:[[:space:]]*[0-9]+' | grep -oE '[0-9]+')
     [ -n "$gc" ] && gpu_cur=$((gc / 1000))
   fi
-  # v2.0.13：动态参考频率（失败退回 1300，避免遥测百分比失真）
+  # v2.0.14：动态参考频率（失败退回 1300，避免遥测百分比失真）
   gpu_ref=0
   [ -f "$GPUSH" ] && gpu_ref=$(num "$(sh "$GPUSH" ref 2>/dev/null | head -n 1)")
   [ "$gpu_ref" -le 0 ] && gpu_ref=1300
@@ -251,8 +351,27 @@ do_telemetry() {
   bak_n=0
   [ -f "$BAK" ] && bak_n=$(wc -l < "$BAK" 2>/dev/null)
 
+  # v2.1.2：MTK 节点与 A720 地板实测验证状态（供 WebUI 诊断展示）
+  _node_st() {
+    _nk=$1
+    if [ -f "$RUNDIR/nodes.state" ]; then
+      _nv=$(awk -F'=' -v k="$_nk" '$1==k {print substr($0, length(k)+2); exit}' "$RUNDIR/nodes.state" 2>/dev/null)
+      [ -n "$_nv" ] && { printf '%s' "$_nv"; return 0; }
+    fi
+    printf 'unknown|pending'
+  }
+  nodes_json="{"
+  nodes_json="${nodes_json}\"fpsgo_gcc\":\"$(json_esc "$(_node_st fpsgo_gcc)")\","
+  nodes_json="${nodes_json}\"fpsgo_aff\":\"$(json_esc "$(_node_st fpsgo_aff)")\","
+  nodes_json="${nodes_json}\"ged_margin\":\"$(json_esc "$(_node_st ged_margin)")\","
+  nodes_json="${nodes_json}\"migt_perf\":\"$(json_esc "$(_node_st migt_perf)")\","
+  nodes_json="${nodes_json}\"a720_floor\":\"$(json_esc "$(_node_st a720_floor)")\""
+  nodes_json="${nodes_json}}"
+
   printf '{'
-  printf '"version":"2.0.12",'
+  _mv=$(sed -n 's/^version=v\{0,1\}//p' "$K70U_ROOT/module.prop" 2>/dev/null | head -n 1)
+  [ -z "$_mv" ] && _mv=2.1.6
+  printf '"version":"%s",' "$_mv"
   printf '"enabled":%s,' "$enabled"
   printf '"profile":"%s",' "$(json_esc "$prof")"
   printf '"locked":"%s",' "$(json_esc "$lock")"
@@ -275,6 +394,7 @@ do_telemetry() {
   printf '"gpu_ref":%s,' "$gpu_ref"
   printf '"gpu_lock":%s,' "$gpu_max_lock"
   printf '"backup_count":%s,' "$(num "$bak_n")"
+  printf '"nodes":%s,' "$nodes_json"
   printf '"clusters":%s' "$clusters_json"
   printf '}\n'
 }
@@ -282,7 +402,7 @@ do_telemetry() {
 do_status() {
   dev="$(getprop ro.product.model 2>/dev/null) / $(getprop ro.product.device 2>/dev/null) / $(getprop ro.board.platform 2>/dev/null)"
   enabled=启用
-  [ -f "$RUNDIR/disabled" ] && enabled=停用
+  module_disabled && enabled=停用
   pid=$(daemon_running) || pid='未运行'
   n=0
   [ -f "$BAK" ] && n=$(wc -l < "$BAK" 2>/dev/null)
@@ -292,7 +412,9 @@ do_status() {
     *)    locknote="已锁定 $lock —— 游戏自动切档在此状态下不生效" ;;
   esac
   printf '==========================================\n'
-  printf ' K70U 智能省电流畅调度  v2.0.13\n'
+  _mv=$(sed -n 's/^version=v\{0,1\}//p' "$K70U_ROOT/module.prop" 2>/dev/null | head -n 1)
+  [ -z "$_mv" ] && _mv=2.1.6
+  printf ' K70U 智能省电流畅调度  v%s\n' "$_mv"
   printf '==========================================\n'
   printf ' 机型      : %s\n' "$dev"
   printf ' 模块状态  : %s\n' "$enabled"
@@ -320,9 +442,10 @@ do_doctor() {
     [ -d "$p" ] || continue
     g=$(head -n 1 "$p/scaling_governor" 2>/dev/null | tr -d '\r')
     mx=$(head -n 1 "$p/cpuinfo_max_freq" 2>/dev/null | tr -d '\r')
+    smx=$(head -n 1 "$p/scaling_max_freq" 2>/dev/null | tr -d '\r')
     cur=$(head -n 1 "$p/scaling_cur_freq" 2>/dev/null | tr -d '\r')
     cs=$(head -n 1 "$p/affected_cpus" 2>/dev/null | tr -d '\r')
-    printf '%s  gov=%s  cur=%s  max=%s  cpus=%s\n' "${p##*/}" "$g" "$cur" "$mx" "$cs"
+    printf '%s  gov=%s  cur=%s  scale_max=%s  hw_max=%s  cpus=%s\n' "${p##*/}" "$g" "$cur" "$smx" "$mx" "$cs"
     for d in "$p/$g" "$p/sugov_ext" "$p/schedutil" "$p/sched_pixel"; do
       [ -d "$d" ] || continue
       printf '        tunables: %s  up=%s down=%s\n' "${d}" \
@@ -358,10 +481,31 @@ do_doctor() {
   printf '\n--- GPU ---\n'
   [ -f "$GPUSH" ] && sh "$GPUSH" status
 
+  printf '\n--- PPM 硬锁 ---\n'
+  if [ -r /proc/ppm/policy/hard_userlimit_max_cpu_freq ]; then
+    cat /proc/ppm/policy/hard_userlimit_max_cpu_freq 2>/dev/null
+  else
+    printf 'n/a\n'
+  fi
+
+  printf '\n--- MT6989 FPSGO / GED / MIgT / A720 地板（含写后回读状态）---\n'
+  _d_gcc=$(read1 /sys/module/mtk_fpsgo/parameters/gcc_enable 2>/dev/null) || _d_gcc=不支持
+  _d_aff=$(read1 /sys/module/mtk_fpsgo/parameters/boost_affinity 2>/dev/null) || _d_aff=不支持
+  _d_ged=$(read1 /sys/kernel/ged/hal/dvfs_margin_value 2>/dev/null) || _d_ged=不支持
+  _d_migt=$(read1 /sys/module/migt/parameters/perf_mod 2>/dev/null) || _d_migt=不支持
+  printf 'fpsgo gcc_enable=%s  boost_affinity=%s\n' "$_d_gcc" "$_d_aff"
+  printf 'ged dvfs_margin_value=%s  migt perf_mod=%s\n' "$_d_ged" "$_d_migt"
+  if [ -f "$RUNDIR/nodes.state" ]; then
+    printf '实测验证状态:\n'
+    cat "$RUNDIR/nodes.state" 2>/dev/null
+  fi
+
   printf '\n--- 刷新率设置 ---\n'
   printf 'user_refresh_rate = %s\n' "$(getg secure user_refresh_rate)"
   printf 'miui_refresh_rate = %s\n' "$(getg secure miui_refresh_rate)"
   printf 'peak_refresh_rate = %s\n' "$(getg system peak_refresh_rate)"
+  printf 'min_refresh_rate  = %s\n' "$(getg system min_refresh_rate)"
+  printf 'POWER_PERFORMANCE_MODE_OPEN = %s\n' "$(getg system POWER_PERFORMANCE_MODE_OPEN)"
   printf '\n===== 自检结束 =====\n'
 }
 
@@ -415,7 +559,7 @@ case "$CMD" in
     ;;
 
   apply)
-    [ -f "$RUNDIR/disabled" ] && { printf '模块已停用\n'; exit 0; }
+    module_disabled && { printf '模块已停用\n'; exit 0; }
     case "$ARG" in
       auto|boot|'') p=balanced ;;
       *) p=$ARG ;;
@@ -428,6 +572,12 @@ case "$CMD" in
   refresh)
     sh "$TUNE" "$(cur_profile)" >/dev/null 2>&1
     printf '已重新应用当前档位\n'
+    ;;
+
+  fence)
+    # 性能档围栏：守护每周期调用，顶回 PowerKeeper 压频 + 重申显示刷新率
+    # ctl.sh fence refresh = 只保刷新率（粘滞期游戏不在前台时守护传此模式）
+    perf_fence "$ARG"
     ;;
 
   settings)
@@ -610,7 +760,7 @@ case "$CMD" in
     ;;
 
   *)
-    printf 'K70U 智能省电流畅调度 v2.0.13\n'
+    printf 'K70U 智能省电流畅调度 v2.1.6\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'

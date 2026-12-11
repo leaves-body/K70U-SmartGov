@@ -14,7 +14,7 @@ case "$P" in
 esac
 [ "$P" = "boot" ] && P=balanced
 
-[ -f "$RUNDIR/disabled" ] && { printf '模块已停用，未写入任何参数\n'; exit 0; }
+module_disabled && { printf '模块已停用，未写入任何参数\n'; exit 0; }
 if ! device_ok; then
   log warn "机型不匹配，跳过全部调参（安全降级）"
   printf '机型不匹配：未写入任何参数\n'
@@ -40,8 +40,10 @@ PRI=$(tail -n 1 "$PLIST" 2>/dev/null | awk '{print $2}')
 [ -z "$BIG" ] && BIG=$EFF
 [ -z "$EFF" ] && { log warn "未找到 cpufreq policy，跳过"; exit 0; }
 
-if ! is_on "$(cfg_get PPM_LOCK 1)" && [ -s "$RUNDIR/ppm.saved" ]; then
-  ppm_restore
+if ! is_on "$(cfg_get PPM_LOCK 1)"; then
+  if [ -s "$RUNDIR/ppm.saved" ] || mine_get "ppm.0" >/dev/null 2>&1 || mine_get "ppm.1" >/dev/null 2>&1 || mine_get "ppm.2" >/dev/null 2>&1; then
+    ppm_restore
+  fi
 fi
 
 freq_list() {
@@ -51,13 +53,14 @@ freq_list() {
 # cap_pct：按百分比封顶，向下吸附到实际频点（来自 Soc智能限频 的精确算法）
 #   pct=100 -> 解除封顶还原原值；pct<100 -> 吸附频点后只降不升
 cap_pct() {
-  p=$1; pct=$2
+  p=$1; pct=$2; floor_khz=${3:-0}
   [ "$pct" -ge 100 ] && { release_cap "$p"; return 0; }
   [ "$pct" -le 0 ] && return 0
   IFS= read -r hwmax < "$p/cpuinfo_max_freq" 2>/dev/null || return 0
   hwmax=${hwmax%%$'\r'*}
   case "$hwmax" in ''|*[!0-9]*) return 0 ;; esac
   target=$((hwmax * pct / 100))
+  [ "$floor_khz" -gt 0 ] && [ "$target" -lt "$floor_khz" ] && target=$floor_khz
   af=$p/scaling_available_frequencies
   if [ -f "$af" ]; then
     best=0
@@ -69,25 +72,28 @@ cap_pct() {
   IFS= read -r cur < "$p/scaling_max_freq" 2>/dev/null || return 0
   cur=${cur%%$'\r'*}
   case "$cur" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$cur" = "$target" ] && return 0
   [ "$target" -gt "$hwmax" ] && target=$hwmax
-  # v2.0.12 让位：当前上限低于我方上次写入值 → 原厂温控/其他模块施加了更严格限制，
-  # 只收紧、不放宽，避免顶掉 OEM 动态上限（吸收 A 包思路，用 mine.* 保证每次生效）
-  # 「只收紧、不放宽」：我方目标是上限，若当前值已比目标更严格，
-  # 写 target 就等于放宽他人限制 → 一律让位（无 mine 记录的首次写入同样适用）
   _mkey="cpu.${p##*/}"
   _mine=$(mine_get "$_mkey")
-  if [ "$cur" -gt 0 ] && [ "$cur" -lt "$target" ]; then
-    if [ -n "$_mine" ]; then
-      warn_always "CPU 让位: ${p##*/} 当前 $((cur / 1000))MHz < 我方 $((_mine / 1000))MHz，保持原厂限制"
-    else
-      warn_always "CPU 让位: ${p##*/} 当前 $((cur / 1000))MHz 已低于目标 $((target / 1000))MHz，非我方限制，不放宽"
-    fi
+  if [ "$cur" = "$target" ]; then
+    # v2.0.14：当前值已等于我方目标时补记 mine，防止重启/重刷后丢失记账导致性能档跳过解锁
+    mine_set "$_mkey" "$target"
     return 0
+  fi
+  # v2.1.6 严格归属判断（与 PPM 口径统一）：
+  # 当前上限低于目标时，仅当 cur == _mine（确由本模块省电/低档设下）才允许抬升；
+  # 否则（无记录或原厂已改写为其他低频）严格让位返回 2。
+  if [ "$cur" -gt 0 ] && [ "$cur" -lt "$target" ]; then
+    if [ -z "$_mine" ] || [ "$cur" != "$_mine" ]; then
+      warn_always "CPU 让位: ${p##*/} 当前 $((cur / 1000))MHz 非我方记录(${_mine:-无})且低于目标 $((target / 1000))MHz，保持原厂限制"
+      return 2
+    fi
   fi
   if w "$p/scaling_max_freq" "$target"; then
     mine_set "$_mkey" "$target"
+    return 0
   fi
+  return 1
 }
 
 gov_dir() {
@@ -100,27 +106,24 @@ gov_dir() {
   return 1
 }
 
-# release_cap：恢复首次写入前快照，避免越过 OEM Thermal 当前有效上限
+# release_cap：解除本模块施加的封顶（恢复到硬件上限 cpuinfo_max_freq，不再写回陈旧 backup.tsv）
+# 参数: $1=policy路径  $2=1 表示刚才清除了本模块施加的 PPM 锁（允许放行恢复）
 release_cap() {
   _p=$1
+  _force_ppm=${2:-0}
   _rkey="cpu.${_p##*/}"
-  # v2.0.12：只解除本模块加的限制。发现非我方设置的更严格限制时保持不动。
   IFS= read -r _rcur < "$_p/scaling_max_freq" 2>/dev/null || _rcur=''
   _rcur=${_rcur%%$'\r'*}
-  _rmine=$(mine_get "$_rkey")
-  if [ -n "$_rmine" ] && [ -n "$_rcur" ]; then
-    case "$_rcur" in *[!0-9]*) ;; *)
-      if [ "$_rcur" -gt 0 ] && [ "$_rcur" -lt "$_rmine" ]; then
-        warn_always "放宽让位: ${_p##*/} 当前 $((_rcur / 1000))MHz 低于我方记录，原厂限制优先"
-        mine_del "$_rkey"
-        return 0
-      fi
-      ;;
-    esac
-  elif [ -z "$_rmine" ] && [ -n "$_rcur" ]; then
-    # 无我方记录却存在限制 → 非本模块设置，不解除
-    IFS= read -r _rhw < "$_p/cpuinfo_max_freq" 2>/dev/null || _rhw=''
-    _rhw=${_rhw%%$'\r'*}
+  IFS= read -r _rhw < "$_p/cpuinfo_max_freq" 2>/dev/null || _rhw=''
+  _rhw=${_rhw%%$'\r'*}
+  _rmine=$(mine_get "$_rkey" 2>/dev/null) || _rmine=''
+  if [ -n "$_rmine" ]; then
+    if [ -z "$_rcur" ] || [ "$_rcur" != "$_rmine" ]; then
+      warn_always "放宽让位: ${_p##*/} 当前(${_rcur:-不可读})与我方记录($_rmine)不一致，原厂限制优先"
+      mine_del "$_rkey"
+      return 0
+    fi
+  elif [ "$_force_ppm" != "1" ] && [ -n "$_rcur" ]; then
     case "$_rcur:$_rhw" in *[!0-9:]*) ;; *)
       if [ -n "$_rhw" ] && [ "$_rcur" -gt 0 ] && [ "$_rcur" -lt "$_rhw" ]; then
         warn_always "放宽跳过: ${_p##*/} 存在非我方限制 $((_rcur / 1000))MHz，保持不动"
@@ -129,15 +132,28 @@ release_cap() {
       ;;
     esac
   fi
-  # 恢复模块第一次写入前的节点值，而不是无条件写 cpuinfo_max_freq；
-  # 后者可能越过 OEM thermal 当前施加的有效上限。
-  _orig=$(node_orig "$_p/scaling_max_freq")
-  case "$_orig" in ''|*[!0-9]*) mine_del "$_rkey"; return 0 ;; esac
-  IFS= read -r _hwmax < "$_p/cpuinfo_max_freq" 2>/dev/null || _hwmax=$_orig
-  _hwmax=${_hwmax%%$'\r'*}
-  case "$_hwmax" in ''|*[!0-9]*) _hwmax=$_orig ;; esac
-  [ "$_orig" -gt "$_hwmax" ] 2>/dev/null && _orig=$_hwmax
-  w "$_p/scaling_max_freq" "$_orig"
+  # v2.1.6 完善（与 restore_all 口径一致，bug #5 同源回归）：
+  # 释放目标优先硬件满血 cpuinfo_max_freq——backup 快照可能抓到开机/温控瞬时残血值，
+  # 写回区间值会把 CPU 焊死在中间档（v2.0.14 实测 1600/1500/600MHz 教训）；
+  # 释放满血后原厂温控/PowerKeeper 自行重新施加限制。
+  # 仅满血不可读时兜底用快照值，且快照值低于当前值时放弃写入（防反向下调）。
+  _rtgt=$_rhw
+  case "$_rtgt" in
+    ''|*[!0-9]*)
+      _rtgt=$(node_orig "$_p/scaling_max_freq" 2>/dev/null) || _rtgt=''
+      case "$_rtgt" in
+        ''|*[!0-9]*) ;;
+        *)
+          if [ -n "$_rcur" ] && [ "$_rtgt" -lt "$_rcur" ] 2>/dev/null; then
+            warn_always "放宽失败: ${_p##*/} 快照值低于当前值，避免反向下调"
+            return 0
+          fi
+          ;;
+      esac
+      ;;
+  esac
+  case "$_rtgt" in ''|*[!0-9]*) return 0 ;; esac
+  w "$_p/scaling_max_freq" "$_rtgt"
   mine_del "$_rkey"
   return 0
 }
@@ -205,20 +221,36 @@ apply_pol() {
     *)     cidx=0 ;;
   esac
 
+  _eff_floor=0
+  if [ "$role" = "eff" ] && [ "$P" != "performance" ]; then
+    _eff_floor=$(num "$(cfg_get CPU_FLOOR_MHZ 1400)")
+    [ "$_eff_floor" -gt 0 ] && _eff_floor=$((_eff_floor * 1000)) || _eff_floor=0
+  fi
+
   if [ "$PCT" -lt 100 ]; then
-    cap_pct "$p" "$PCT"
-    # PPM 第二道锁：厂商调度顶不穿（使用簇索引 0/1/2 与 kHz 单位）
-    if is_on "$(cfg_get PPM_LOCK 1)"; then
-      ppm_backup
-      IFS= read -r tgt < "$p/scaling_max_freq" 2>/dev/null || tgt=''
-      tgt=${tgt%%$'\r'*}
-      case "$tgt" in ''|*[!0-9]*) ;; *) ppm_set_max "$cidx" "$tgt" ;; esac
+    if cap_pct "$p" "$PCT" "$_eff_floor"; then
+      # v2.1.2：ppm_set_max 内部执行单簇备份、原厂让位检测与 mine.ppm.<cidx> 记账
+      if is_on "$(cfg_get PPM_LOCK 1)"; then
+        _pm=$(mine_get "cpu.${p##*/}")
+        case "$_pm" in ''|*[!0-9]*) ;; *)
+          ppm_set_max "$cidx" "$_pm"
+          ;;
+        esac
+      fi
+    else
+      # cap_pct 让位或未写入：若之前我方在该簇加过 PPM 锁，按归属安全解除以免阻挡原厂恢复
+      if is_on "$(cfg_get PPM_LOCK 1)" && mine_get "ppm.$cidx" >/dev/null 2>&1; then
+        ppm_restore_max "$cidx"
+      fi
     fi
   else
-    release_cap "$p"
+    # v2.0.14/v2.1.2：必须先按归属解除本模块 PPM 锁，再恢复 scaling_max_freq
+    _had_ppm=0
     if is_on "$(cfg_get PPM_LOCK 1)"; then
-      ppm_clear_max "$cidx"
+      mine_get "ppm.$cidx" >/dev/null 2>&1 && _had_ppm=1
+      ppm_restore_max "$cidx"
     fi
+    release_cap "$p" "$_had_ppm"
   fi
 }
 
@@ -226,30 +258,93 @@ apply_pol "$EFF" eff
 [ "$BIG" != "$EFF" ] && apply_pol "$BIG" big
 [ "$PRI" != "$BIG" ] && [ "$PRI" != "$EFF" ] && apply_pol "$PRI" prime
 
-# A720 硬下限保护（来自 Soc 实测数据：0.641W 极省，绝不压破 1400MHz）
-# v2.0.5 修复：必须在 apply_pol 之后执行——旧版放在前面会被 cap_pct 写入的
-# 更低值覆盖，地板形同虚设（改 POW_PCT_LITTLE<70 必触发）
+# A720 硬下限保护（v2.1.2：适配频点向上吸附 + PPM 让位检查 + 写后回读检测）
 FLOOR=$(num "$(cfg_get CPU_FLOOR_MHZ 1400)")
-if [ "$FLOOR" -gt 0 ] && [ "$P" != "performance" ] && [ -d "$EFF" ]; then
-  IFS= read -r mx < "$EFF/scaling_max_freq" 2>/dev/null || mx=0
-  mx=${mx%%$'\r'*}
-  case "$mx" in ''|*[!0-9]*) mx=0 ;; esac
-  if [ "$mx" -gt 0 ] && [ "$mx" -lt $((FLOOR * 1000)) ]; then
-    # v2.0.12：地板属于「抬高」，若该值是原厂温控压下来的（非我方地板），不顶掉
-    _fmine=$(mine_get "floor.${EFF##*/}")
-    if [ -z "$_fmine" ] || [ "$mx" -lt "$_fmine" ]; then
-      warn_always "A720 地板让位: ${EFF##*/} 当前 $((mx / 1000))MHz 低于地板 ${FLOOR}MHz，原厂限制优先"
-    else
-      w "$EFF/scaling_max_freq" "$((FLOOR * 1000))"
-      mine_set "floor.${EFF##*/}" "$((FLOOR * 1000))"
-      log set "A720 floor: ${EFF##*/} -> ${FLOOR}MHz"
-      # 同步 PPM 锁到地板值（kHz），防止 PPM 用旧的更低值继续压频
-      if is_on "$(cfg_get PPM_LOCK 1)"; then
-        ppm_set_max 0 "$((FLOOR * 1000))"
+_floor_status="disabled|off"
+if [ "$FLOOR" -gt 0 ] && [ -d "$EFF" ]; then
+  _floor_khz=$((FLOOR * 1000))
+  _eff_hw=$(read1 "$EFF/cpuinfo_max_freq" 2>/dev/null) || _eff_hw=0
+  case "$_eff_hw" in ''|*[!0-9]*) _eff_hw=0 ;; esac
+  [ "$_eff_hw" -gt 0 ] && [ "$_floor_khz" -gt "$_eff_hw" ] && _floor_khz=$_eff_hw
+  if [ -f "$EFF/scaling_available_frequencies" ]; then
+    _fbest=0
+    for _ff in $(freq_list "$EFF/scaling_available_frequencies"); do
+      if [ "$_ff" -ge "$_floor_khz" ]; then
+        _fbest=$_ff
+        break
       fi
+    done
+    [ "$_fbest" -gt 0 ] && _floor_khz=$_fbest
+  fi
+  if [ "$P" = "performance" ]; then
+    _floor_status="ok|perf_unrestricted"
+  else
+    IFS= read -r mx < "$EFF/scaling_max_freq" 2>/dev/null || mx=0
+    mx=${mx%%$'\r'*}
+    case "$mx" in ''|*[!0-9]*) mx=0 ;; esac
+    if [ "$mx" -ge "$_floor_khz" ]; then
+      _floor_status="ok|$((mx / 1000))MHz"
+    elif [ "$mx" -gt 0 ]; then
+      _cmine=$(mine_get "cpu.${EFF##*/}")
+      if [ -n "$_cmine" ] && [ "$mx" -ge "$_cmine" ]; then
+        _ppm_rc=0
+        if is_on "$(cfg_get PPM_LOCK 1)" && [ -f "$PPM_MAX" ]; then
+          ppm_set_max 0 "$_floor_khz"
+          _ppm_rc=$?
+        fi
+        if [ "$_ppm_rc" -eq 2 ]; then
+          _floor_status="yield|ppm_oem"
+          warn_always "A720 地板让位: PPM 存在原厂限制，跳过抬频"
+        elif [ "$_ppm_rc" -ne 0 ]; then
+          _floor_status="failed|ppm_err"
+          warn_always "A720 地板跳过: PPM 写入校验失败(rc=$_ppm_rc)，未强行抬频"
+        else
+          w "$EFF/scaling_max_freq" "$_floor_khz"
+          _got_mx=$(read1 "$EFF/scaling_max_freq" 2>/dev/null) || _got_mx=0
+          case "$_got_mx" in ''|*[!0-9]*) _got_mx=0 ;; esac
+          if [ "$_got_mx" -ge "$_floor_khz" ]; then
+            mine_set "floor.${EFF##*/}" "$_got_mx"
+            mine_set "cpu.${EFF##*/}" "$_got_mx"
+            _floor_status="ok|$((_got_mx / 1000))MHz"
+            log set "A720 floor: ${EFF##*/} -> $((_got_mx / 1000))MHz"
+          else
+            _floor_status="mismatch|want=$((_floor_khz / 1000))MHz,got=$((_got_mx / 1000))MHz"
+            warn_always "A720 地板写入未生效: ${EFF##*/} 期望 $((_floor_khz / 1000))MHz 实读 $((_got_mx / 1000))MHz"
+          fi
+        fi
+      else
+        _floor_status="yield|oem_$((mx / 1000))MHz"
+        warn_always "A720 地板让位: ${EFF##*/} 当前 $((mx / 1000))MHz 低于地板 $((_floor_khz / 1000))MHz，原厂限制优先"
+      fi
+    else
+      _floor_status="unsupported|unreadable"
     fi
   fi
 fi
+
+# v2.0.18：uclamp 写入回读验证。实测 doctor 里 uclamp 全为 0/max/lat0，
+# 旧版 w() 写完不回读，内核拒绝或被其他模块（ZenCore/UIboost）改回都无感知。
+# 先写整数格式，回读不符再试小数格式（cpu.uclamp.* 回读为 0.00 形式），
+# 仍不符写 guard 日志，便于定位是内核拒绝还是外部改回。
+uclamp_w() {
+  _uw_f=$1; _uw_v=$2
+  [ -f "$_uw_f" ] || return 0
+  w "$_uw_f" "$_uw_v" >/dev/null 2>&1
+  IFS= read -r _uw_got < "$_uw_f" 2>/dev/null || _uw_got=''
+  _uw_got=${_uw_got%%$'\r'*}
+  case "$_uw_got" in "$_uw_v"|"$_uw_v.00"|"$_uw_v.0") return 0 ;; esac
+  case "$_uw_v" in
+    ''|*[!0-9]*) ;;
+    *)
+      w "$_uw_f" "$_uw_v.00" >/dev/null 2>&1
+      IFS= read -r _uw_got < "$_uw_f" 2>/dev/null || _uw_got=''
+      _uw_got=${_uw_got%%$'\r'*}
+      case "$_uw_got" in "$_uw_v"|"$_uw_v.00"|"$_uw_v.0") return 0 ;; esac
+      ;;
+  esac
+  warn_always "uclamp 写入未生效: $_uw_f 写 $_uw_v 回读 ${_uw_got:-空}（内核拒绝或被其他模块改回）"
+  return 1
+}
 
 # ---- 2. Scheduler / cgroup ----
 case "$P" in
@@ -259,10 +354,12 @@ case "$P" in
   #   top-app 用 TMIN/LAT=1 保 UI 响应 + race-to-idle
   #   v2.0.7: TMIN 10->28——打字键盘卡的主因，uclamp.min=10 让调度器
   #   觉得前台"不需要性能"，弹字/补全都拿不到足够算力。28 保证输入秒响应。
-  game_sustain) TMIN=48; BMAX=130; BOOST=5; LAT=1; SBMAX=180 ;;
-  balanced)    TMIN=28; BMAX=130; BOOST=0; LAT=1; SBMAX=180 ;;
-  powersave)   TMIN=0;  BMAX=80;  BOOST=0; LAT=0; SBMAX=100 ;;
-  performance) TMIN=64; BMAX=500; BOOST=15; LAT=1; SBMAX=500 ;;
+  # v2.0.14 修复：GKI 6.1 cpu.uclamp.max 为 0-100 百分比标度或 max，旧版写 500 会 EINVAL 失败，
+  # 导致性能档 background/system-background 残留省电档 80 限流。
+  game_sustain) TMIN=48; BMAX=60;  BOOST=5;  LAT=1; SBMAX=80 ;;
+  balanced)     TMIN=28; BMAX=50;  BOOST=0;  LAT=1; SBMAX=75 ;;
+  powersave)    TMIN=0;  BMAX=35;  BOOST=0;  LAT=0; SBMAX=55 ;;
+  performance)  TMIN=64; BMAX=max; BOOST=15; LAT=1; SBMAX=max ;;
 esac
 
 for base in /dev/cpuctl /dev/cpuctl_ksu; do
@@ -272,20 +369,20 @@ for base in /dev/cpuctl /dev/cpuctl_ksu; do
     [ -d "$d" ] || continue
     case "$g" in
       top-app)
-        [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" max
-        [ -f "$d/cpu.uclamp.min" ] && w "$d/cpu.uclamp.min" "$TMIN"
-        [ -f "$d/cpu.uclamp.latency_sensitive" ] && w "$d/cpu.uclamp.latency_sensitive" "$LAT"
+        [ -f "$d/cpu.uclamp.max" ] && uclamp_w "$d/cpu.uclamp.max" max
+        [ -f "$d/cpu.uclamp.min" ] && uclamp_w "$d/cpu.uclamp.min" "$TMIN"
+        [ -f "$d/cpu.uclamp.latency_sensitive" ] && uclamp_w "$d/cpu.uclamp.latency_sensitive" "$LAT"
         ;;
       foreground)
-        [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" max
+        [ -f "$d/cpu.uclamp.max" ] && uclamp_w "$d/cpu.uclamp.max" max
         ;;
       background)
-        [ -f "$d/cpu.uclamp.min" ] && w "$d/cpu.uclamp.min" 0
-        [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" "$BMAX"
+        [ -f "$d/cpu.uclamp.min" ] && uclamp_w "$d/cpu.uclamp.min" 0
+        [ -f "$d/cpu.uclamp.max" ] && uclamp_w "$d/cpu.uclamp.max" "$BMAX"
         ;;
       system-background)
-        [ -f "$d/cpu.uclamp.max" ] && w "$d/cpu.uclamp.max" "$SBMAX"
-        [ -f "$d/cpu.uclamp.min" ] && w "$d/cpu.uclamp.min" 0
+        [ -f "$d/cpu.uclamp.max" ] && uclamp_w "$d/cpu.uclamp.max" "$SBMAX"
+        [ -f "$d/cpu.uclamp.min" ] && uclamp_w "$d/cpu.uclamp.min" 0
         ;;
     esac
   done
@@ -361,18 +458,98 @@ for q in /sys/block/*/queue; do
   [ -f "$q/read_ahead_kb" ] && w "$q/read_ahead_kb" "$RA"
 done
 w /proc/sys/net/ipv4/tcp_moderate_rcvbuf 1
-if [ "$P" = "powersave" ]; then
-  w /proc/sys/net/ipv4/tcp_rmem "4096 65536 2097152"
-  w /proc/sys/net/ipv4/tcp_wmem "4096 16384 1048576"
+# v2.1.1：不再压低 tcp_rmem/tcp_wmem（5G/Wi-Fi 7 下压小窗口会拉长射频工作时间反而更耗电），
+# 若旧版曾备份过这两个节点则顺手还原为系统默认。
+rw /proc/sys/net/ipv4/tcp_rmem >/dev/null 2>&1
+rw /proc/sys/net/ipv4/tcp_wmem >/dev/null 2>&1
+
+# ---- 4b. MT6989 FPSGO / GED 余量 / MIgT 联动（v2.1.2：写入回读验证 + 节点状态落盘）----
+NODES_STATE=$RUNDIR/nodes.state
+NODES_TMP=$RUNDIR/nodes.state.tmp.$$
+: > "$NODES_TMP" 2>/dev/null
+printf 'a720_floor=%s\n' "$_floor_status" >> "$NODES_TMP" 2>/dev/null
+
+mtk_val_match() {
+  _mv_want=$1; _mv_got=$2
+  [ "$_mv_got" = "$_mv_want" ] && return 0
+  case "$_mv_want:$_mv_got" in
+    1:Y|1:y|0:N|0:n) return 0 ;;
+  esac
+  return 1
+}
+
+mtk_node_w() {
+  _mn_key=$1; _mn_path=$2; _mn_want=$3
+  if [ ! -f "$_mn_path" ]; then
+    printf '%s=unsupported|missing\n' "$_mn_key" >> "$NODES_TMP" 2>/dev/null
+    return 1
+  fi
+  if ! w "$_mn_path" "$_mn_want"; then
+    _mn_got=$(read1 "$_mn_path" 2>/dev/null) || _mn_got=''
+    printf '%s=failed|write_err:%s\n' "$_mn_key" "${_mn_got:-na}" >> "$NODES_TMP" 2>/dev/null
+    warn_always "MTK 节点写入失败: $_mn_path 期望=$_mn_want 实读=${_mn_got:-空}"
+    return 1
+  fi
+  _mn_got=$(read1 "$_mn_path" 2>/dev/null) || _mn_got=''
+  if mtk_val_match "$_mn_want" "$_mn_got"; then
+    printf '%s=ok|%s\n' "$_mn_key" "$_mn_got" >> "$NODES_TMP" 2>/dev/null
+    return 0
+  fi
+  printf '%s=mismatch|want=%s,got=%s\n' "$_mn_key" "$_mn_want" "${_mn_got:-empty}" >> "$NODES_TMP" 2>/dev/null
+  warn_always "MTK 节点回读不符: $_mn_path 写 $_mn_want 读 ${_mn_got:-空}（内核拒绝或参数语义不同）"
+  return 1
+}
+
+mtk_node_off() {
+  _mo_key=$1; _mo_path=$2
+  if [ ! -f "$_mo_path" ]; then
+    printf '%s=unsupported|missing\n' "$_mo_key" >> "$NODES_TMP" 2>/dev/null
+    return 0
+  fi
+  _mo_orig=$(node_orig "$_mo_path" 2>/dev/null) || _mo_orig=''
+  if [ -z "$_mo_orig" ]; then
+    _mo_cur=$(read1 "$_mo_path" 2>/dev/null) || _mo_cur=na
+    printf '%s=disabled|untouched:%s\n' "$_mo_key" "$_mo_cur" >> "$NODES_TMP" 2>/dev/null
+    return 0
+  fi
+  rw "$_mo_path" >/dev/null 2>&1
+  _mo_cur=$(read1 "$_mo_path" 2>/dev/null) || _mo_cur=''
+  if mtk_val_match "$_mo_orig" "$_mo_cur"; then
+    printf '%s=restored|%s\n' "$_mo_key" "$_mo_cur" >> "$NODES_TMP" 2>/dev/null
+    return 0
+  fi
+  printf '%s=restore_failed|want=%s,got=%s\n' "$_mo_key" "$_mo_orig" "${_mo_cur:-empty}" >> "$NODES_TMP" 2>/dev/null
+  warn_always "MTK 节点还原失败: $_mo_path 期望 $_mo_orig 实读 ${_mo_cur:-空}"
+  return 1
+}
+
+if is_on "$(cfg_get MTK_GAME_TUNE 1)"; then
+  case "$P" in
+    performance|game_sustain)
+      _fg_gcc=1; _fg_aff=1; _ged_m=599; _migt_m=2
+      ;;
+    *)
+      _fg_gcc=0; _fg_aff=0; _ged_m=520; _migt_m=1
+      ;;
+  esac
+  mtk_node_w fpsgo_gcc  /sys/module/mtk_fpsgo/parameters/gcc_enable     "$_fg_gcc"
+  mtk_node_w fpsgo_aff  /sys/module/mtk_fpsgo/parameters/boost_affinity "$_fg_aff"
+  mtk_node_w ged_margin /sys/kernel/ged/hal/dvfs_margin_value           "$_ged_m"
+  mtk_node_w migt_perf  /sys/module/migt/parameters/perf_mod            "$_migt_m"
 else
-  w /proc/sys/net/ipv4/tcp_rmem "4096 87380 6291456"
-  w /proc/sys/net/ipv4/tcp_wmem "4096 65536 4194304"
+  mtk_node_off fpsgo_gcc  /sys/module/mtk_fpsgo/parameters/gcc_enable
+  mtk_node_off fpsgo_aff  /sys/module/mtk_fpsgo/parameters/boost_affinity
+  mtk_node_off ged_margin /sys/kernel/ged/hal/dvfs_margin_value
+  mtk_node_off migt_perf  /sys/module/migt/parameters/perf_mod
 fi
+mv -f "$NODES_TMP" "$NODES_STATE" 2>/dev/null
 
 # ---- 5. GPU：仅省电档限频，均衡/性能档快速解除 ----
 GPUSH="$MODDIR/gpu.sh"
 if [ -f "$GPUSH" ]; then
-  sh "$GPUSH" apply "$P" >/dev/null 2>&1
+  if ! sh "$GPUSH" apply "$P" >/dev/null 2>&1; then
+    log warn "GPU 档位应用失败: profile=$P；未将失败误报为成功"
+  fi
 fi
 
 printf '%s\n' "$P" > "$STATE" 2>/dev/null

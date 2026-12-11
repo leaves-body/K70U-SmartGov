@@ -4,7 +4,7 @@
 RUNDIR=/data/adb/k70u_smartgov
 
 ui_print "------------------------------------------"
-ui_print " K70U 智能省电流畅调度  v2.0.13"
+ui_print " K70U 智能省电流畅调度  v2.1.6"
 ui_print " 适配: rothko / MT6989 / 天玑 9300+"
 ui_print "------------------------------------------"
 
@@ -153,27 +153,91 @@ if [ "$_cur" = "1" ]; then
     mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
   ui_print " 已关闭旧「自动锁 120Hz」开关（修游戏锁 60 帧，帧率交还系统管理）"
 fi
+# v2.0.13 补丁: 清除旧版「自动锁 120Hz」残留在系统设置里的强制值。
+# 仅清理旧版脚本写入的强制项与临时锁；不动用户自己在显示设置里选的
+# user_refresh_rate / miui_refresh_rate / peak_refresh_rate。
+service call SurfaceFlinger 1035 i32 -1 </dev/null >/dev/null 2>&1
+cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow </dev/null >/dev/null 2>&1
+cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow </dev/null >/dev/null 2>&1
+_rf_fixed=0
+# 若 settings.bak 仍保存了旧版覆盖前的刷新率原值，先还原再移除备份记录
+if [ -f "$RUNDIR/settings.bak" ]; then
+  for _rk in "system:peak_refresh_rate" "secure:user_refresh_rate" "secure:miui_refresh_rate"; do
+    _orig=$(awk -F'|' -v p="$_rk" '$1==p {v=$2} END {printf "%s", v}' "$RUNDIR/settings.bak" 2>/dev/null)
+    if [ -n "$_orig" ]; then
+      _ns=${_rk%%:*}; _k=${_rk#*:}
+      if [ "$_orig" = "null" ]; then
+        settings delete "$_ns" "$_k" </dev/null >/dev/null 2>&1
+      else
+        settings put "$_ns" "$_k" "$_orig" </dev/null >/dev/null 2>&1
+      fi
+      _rf_fixed=1
+    fi
+  done
+  grep -vE '^(system:(min_refresh_rate|peak_refresh_rate|POWER_PERFORMANCE_MODE_OPEN)|secure:(user_refresh_rate|miui_refresh_rate))\|' \
+    "$RUNDIR/settings.bak" > "$RUNDIR/settings.bak.tmp" 2>/dev/null \
+    && mv -f "$RUNDIR/settings.bak.tmp" "$RUNDIR/settings.bak"
+fi
+for _rk in "system:min_refresh_rate" "system:POWER_PERFORMANCE_MODE_OPEN"; do
+  _ns=${_rk%%:*}; _k=${_rk#*:}
+  _cur=$(settings get "$_ns" "$_k" 2>/dev/null | tr -d '\r')
+  if [ -n "$_cur" ] && [ "$_cur" != "null" ]; then
+    settings delete "$_ns" "$_k" </dev/null >/dev/null 2>&1
+    _rf_fixed=1
+  fi
+done
+# 若 peak_refresh_rate 残留 60/60.0，一并清除交还系统高刷管理
+_prr=$(settings get system peak_refresh_rate 2>/dev/null | tr -d '\r')
+case "$_prr" in
+  60|60.0|60.00*)
+    settings delete system peak_refresh_rate </dev/null >/dev/null 2>&1
+    _rf_fixed=1
+    ;;
+esac
+# v2.0.15：user/miui_refresh_rate 残留 60 同样清除（旧版备份污染写回的锁 60 值）
+for _rk in "secure:user_refresh_rate" "secure:miui_refresh_rate" "system:min_refresh_rate"; do
+  _ns=${_rk%%:*}; _k=${_rk#*:}
+  _cur=$(settings get "$_ns" "$_k" 2>/dev/null | tr -d '\r')
+  case "$_cur" in
+    60|60.0|60.00*)
+      settings delete "$_ns" "$_k" </dev/null >/dev/null 2>&1
+      _rf_fixed=1
+      ;;
+  esac
+done
+# v2.0.16：游戏粘滞 120->240（小窗/状态栏期间不掉档）、稳帧限频放宽减掉帧
+for _mig in "GAME_STICKY_S 120 240" "GAME_SUSTAIN_BIG_PCT 85 90" "GAME_SUSTAIN_MID_PCT 90 95" "GAME_SUSTAIN_GPU_PCT 90 95"; do
+  set -- $_mig
+  if grep -q "^$1=$2\$" "$RUNDIR/config.cfg" 2>/dev/null; then
+    grep -v "^$1=" "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null
+    printf '%s=%s\n' "$1" "$3" >> "$RUNDIR/config.cfg.tmp"
+    mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+  fi
+done
+# v2.0.18：游戏粘滞 240->60。实测退游戏后 240s 粘滞把 performance 档顶太久，
+# 日常应用期间电池 42-43°C、原厂温控把上限压到 900/900/1600，名义性能档
+# 实际比均衡档还慢且持续发热耗电；60s 足够覆盖切小窗/回消息再回游戏。
+# 仅迁移旧默认值 240，用户自设其他值不动（须在本段之前的 120->240 迁移后执行）。
+if grep -q '^GAME_STICKY_S=240$' "$RUNDIR/config.cfg" 2>/dev/null; then
+  grep -v '^GAME_STICKY_S=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null
+  printf 'GAME_STICKY_S=60\n' >> "$RUNDIR/config.cfg.tmp"
+  mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+  ui_print " 游戏粘滞迁移: GAME_STICKY_S 240 -> 60（退游戏更快回均衡降温）"
+fi
+grep -q '^FENCE_BATT_MAX_C=' "$RUNDIR/config.cfg" 2>/dev/null || printf 'FENCE_BATT_MAX_C=42\n' >> "$RUNDIR/config.cfg"
+# v2.0.15 新配置项迁移（旧 config.cfg 没有则补上默认值）
+for _kv in "GAME_SF_LOCK=1" "CHG_THERMAL_GAME_C=50"; do
+  _kk=${_kv%%=*}
+  grep -q "^${_kk}=" "$RUNDIR/config.cfg" 2>/dev/null || printf '%s\n' "$_kv" >> "$RUNDIR/config.cfg"
+done
+rm -f "$RUNDIR/sf.locked" "$RUNDIR/joyose.suppressed" "$RUNDIR/gamefps.stamp" "$RUNDIR/refresh.stamp" 2>/dev/null
+[ "$_rf_fixed" = "1" ] && ui_print " 已清除旧版残留的刷新率强制设置（交还系统默认管理）"
 [ -f "$RUNDIR/app_profiles.cfg" ] || printf '# K70U SmartGov 分应用档位配置 (包名=performance|balanced|powersave)\n' > "$RUNDIR/app_profiles.cfg" 2>/dev/null
 chmod 0644 "$RUNDIR/app_profiles.cfg" 2>/dev/null
-# 保留 scaling_max_freq 原始快照，供退出限频时恢复；不再升级时主动丢弃。
-# 彻底移除旁路供电并自动解救可能被旧版卡住的充电节点
-for _cf in /sys/class/power_supply/battery/input_suspend; do
-  if [ -f "$_cf" ] && [ "$(cat "$_cf" 2>/dev/null | tr -d '\r')" = "1" ]; then
-    printf '0\n' > "$_cf" 2>/dev/null
-    ui_print " 已恢复被暂停的充电节点: $_cf"
-  fi
-done
-for _cf in /sys/class/power_supply/battery/charging_enabled /proc/mtk_battery_cmd/en_power_path; do
-  if [ -f "$_cf" ] && [ "$(cat "$_cf" 2>/dev/null | tr -d '\r')" = "0" ]; then
-    printf '1\n' > "$_cf" 2>/dev/null
-    ui_print " 已恢复被关闭的充电节点: $_cf"
-  fi
-done
-rm -f "$RUNDIR/bypass.state" 2>/dev/null
-if [ -f "$RUNDIR/backup.tsv" ]; then
-  grep -vE 'input_suspend\||charging_enabled\||en_power_path\|' "$RUNDIR/backup.tsv" > "$RUNDIR/backup.tsv.tmp" 2>/dev/null \
-    && mv -f "$RUNDIR/backup.tsv.tmp" "$RUNDIR/backup.tsv"
-fi
+# v2.1.5：安装/升级阶段不再无条件解除 PPM 限制或拉高 CPU 上限。
+# 旧版遗留限制交由运行时按 mine 归属记录安全恢复；无法确认归属时让位。
+ui_print " 安装阶段保留现有 CPU/PPM 限制，避免覆盖原厂温控与动态限频"
+# v2.1.5：安装/升级阶段不主动写入充电控制节点，避免覆盖系统电源策略。
 if [ -f "$RUNDIR/config.cfg" ]; then
   grep -vE '^BYPASS_(CHG|MIN_BATT|MAX_BATT)=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null \
     && mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
@@ -208,6 +272,7 @@ ui_print " 重要提醒: 请勿与 Scene 等调度工具同时开启频率控制
 # 若当前已开机（如临时 Root 覆盖刷入），立即清理旧游离守护并拉起新版生效
 if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
   sh "$MODPATH/bin/ctl.sh" daemon-stop >/dev/null 2>&1
+  sh "$MODPATH/bin/gpu.sh" release >/dev/null 2>&1
   sh "$MODPATH/bin/ctl.sh" enable >/dev/null 2>&1
   if [ "$_had_daemon" = "1" ]; then
     ui_print " 已清理旧守护并拉起新版（当前已开机，配置与守护即时生效）"

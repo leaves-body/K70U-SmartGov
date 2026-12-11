@@ -279,7 +279,7 @@
     </svg>
   </div>
   <div class="tt">
-    <b>K70U SmartGov <span style="font-size:10px;font-weight:600;color:var(--accent)">v2.0.8</span></b>
+    <b>K70U SmartGov <span id="hdrVer" style="font-size:10px;font-weight:600;color:var(--accent)">v2.1.6</span></b>
     <span id="hdrSub">天玑 9300+ · 实时遥测 · 分应用调度 · 全参数可还原</span>
   </div>
   <div class="pill" id="heroBadge"><i class="dot"></i>读取中…</div>
@@ -380,6 +380,7 @@
     <div class="row"><i class="d" id="d_daemon"></i><div class="k">场景守护</div><div class="v" id="s_daemon">—</div></div>
     <div class="row"><i class="d" id="d_gpu"></i><div class="k">GPU 控制</div><div class="v" id="s_gpu">—</div></div>
     <div class="row"><i class="d" id="d_hold"></i><div class="k">游戏保持</div><div class="v" id="s_hold">—</div></div>
+    <div class="row"><i class="d" id="d_nodes"></i><div class="k">节点生效</div><div class="v" id="s_nodes">—</div></div>
     <p class="hint">绿点 = 正常运行 · 橙点 = 待机/未激活 · 红点 = 异常或已停用</p>
   </div>
 </main>
@@ -520,8 +521,12 @@
     </div>
     <div class="field">
       <label>游戏防掉档时长</label>
-      <input class="numin" type="number" id="nSticky" min="0" max="300" step="15" value="120">
+      <input class="numin" type="number" id="nSticky" min="0" max="300" step="15" value="60">
       <span class="fv">秒</span>
+    </div>
+    <div class="switchrow">
+      <div class="k"><b>MTK 游戏节点联动</b>FPSGO / GED 余量 / MIgT 场景联动</div>
+      <button class="sw" id="swMtkTune"></button>
     </div>
   </div>
 
@@ -562,7 +567,7 @@
     </div>
     <pre class="term" id="out">点上方按钮查看输出。</pre>
     <div style="margin-top:10px">
-      <span class="tag">v2.0.8</span>
+      <span class="tag" id="tagVer">v2.1.6</span>
       <span class="tag">作者：酷安@神策ovo</span>
       <span class="tag">KernelSU / Magisk / APatch</span>
       <span class="tag">rothko / 天玑 9300+</span>
@@ -794,6 +799,26 @@ function loadStatus() {
     paintDot('d_daemon', d.daemon_pid ? 'ok' : 'bad');
     paintDot('d_gpu', 'ok');
     paintDot('d_hold', d.game_hold > 0 ? 'ok' : 'warn');
+    if (d.version) {
+      var hv = document.getElementById('hdrVer'); if (hv) hv.textContent = 'v' + d.version;
+      var tv = document.getElementById('tagVer'); if (tv) tv.textContent = 'v' + d.version;
+    }
+    if (d.nodes && typeof d.nodes === 'object') {
+      var nMap = [['fpsgo_gcc','GCC'],['fpsgo_aff','亲和'],['ged_margin','GED'],['migt_perf','MIgT'],['a720_floor','地板']];
+      var okN = 0, badN = 0, parts = [];
+      nMap.forEach(function (it) {
+        var raw = String(d.nodes[it[0]] || 'unknown|pending');
+        var st = raw.split('|')[0];
+        if (st === 'ok') { okN++; parts.push(it[1] + '✓'); }
+        else if (st === 'restored') { okN++; parts.push(it[1] + '已还原'); }
+        else if (st === 'unsupported') { parts.push(it[1] + '不支持'); }
+        else if (st === 'disabled' || st === 'yield') { parts.push(it[1] + (st === 'yield' ? '让位' : '关')); }
+        else if (st === 'failed' || st === 'mismatch' || st === 'restore_failed') { badN++; parts.push(it[1] + '异常'); }
+      });
+      var sn = document.getElementById('s_nodes');
+      if (sn) sn.textContent = parts.length ? parts.join(' · ') : '待检测';
+      paintDot('d_nodes', badN > 0 ? 'bad' : (okN > 0 ? 'ok' : 'warn'));
+    }
 
     var pw = d.power_mw ? (d.power_mw / 1000).toFixed(1) + 'W' : '—';
     document.getElementById('bigMode').textContent = profCn(prof);
@@ -824,7 +849,7 @@ function loadStatus() {
     });
 
     // 渲染三簇 CPU 频率条
-    var names = ['小核簇 (A720)', '中核簇 (A720)', '大核簇 (X4)'];
+    var names = ['小核簇 (A720)', '中核簇 (X4×3)', '大核簇 (X4)'];
     var html = '';
     (d.clusters || []).forEach(function (c, i) {
       var curM = Math.round((c.cur || 0) / 1000);
@@ -1067,6 +1092,7 @@ function formValues() {
     SCREEN_OFF_MAINT: String(swGet('swMaint')),
     GAME_BOOST: String(swGet('swGame')),
     GAME_STICKY_S: String(Math.min(300, Math.max(0, parseInt(document.getElementById('nSticky').value, 10) || 0))),
+    MTK_GAME_TUNE: String(swGet('swMtkTune')),
     CHARGE_PROFILE: document.getElementById('selCharge').value,
     CHG_THERMAL_C: String(Math.min(55, Math.max(0, parseInt(document.getElementById('nChgTherm').value, 10) || 0))),
     LOG_ENABLE: String(swGet('swLog'))
@@ -1080,7 +1106,8 @@ function fillForm() {
   swSet('swScreenOff', cfgMap.SCREEN_OFF_POWERSAVE !== '0');
   swSet('swMaint', cfgMap.SCREEN_OFF_MAINT === '1');
   swSet('swGame', cfgMap.GAME_BOOST !== '0');
-  document.getElementById('nSticky').value = parseInt(cfgMap.GAME_STICKY_S, 10) || 120;
+  document.getElementById('nSticky').value = cfgMap.GAME_STICKY_S !== undefined ? (parseInt(cfgMap.GAME_STICKY_S, 10) || 0) : 60;
+  swSet('swMtkTune', cfgMap.MTK_GAME_TUNE !== '0');
   document.getElementById('selCharge').value = cfgMap.CHARGE_PROFILE || 'balanced';
   document.getElementById('nChgTherm').value = cfgMap.CHG_THERMAL_C !== undefined ? (parseInt(cfgMap.CHG_THERMAL_C, 10) || 0) : 46;
   swSet('swLog', cfgMap.LOG_ENABLE === '1');
@@ -1090,8 +1117,8 @@ function fillForm() {
 var KEY_NAMES = {
   NIGHT_ENABLE: '夜间开关', NIGHT_START: '开始时间', NIGHT_END: '结束时间',
   LOW_BATTERY: '低电量', SCREEN_OFF_POWERSAVE: '息屏省电', SCREEN_OFF_MAINT: '息屏维护',
-  GAME_BOOST: '游戏加速', GAME_STICKY_S: '防掉档', CHARGE_PROFILE: '充电档位',
-  CHG_THERMAL_C: '充电温控', LOG_ENABLE: '日志'
+  GAME_BOOST: '游戏加速', GAME_STICKY_S: '防掉档', MTK_GAME_TUNE: 'MTK联动',
+  CHARGE_PROFILE: '充电档位', CHG_THERMAL_C: '充电温控', LOG_ENABLE: '日志'
 };
 function diffKeys() {
   var now = formValues(), res = [];
@@ -1179,7 +1206,7 @@ function saveCfgKeys(pairs, label) {
   document.getElementById(id).addEventListener('input', refreshDirty);
   document.getElementById(id).addEventListener('change', refreshDirty);
 });
-['swNight', 'swScreenOff', 'swMaint', 'swGame', 'swLog'].forEach(function (id) {
+['swNight', 'swScreenOff', 'swMaint', 'swGame', 'swMtkTune', 'swLog'].forEach(function (id) {
   document.getElementById(id).onclick = function () { this.classList.toggle('on'); refreshDirty(); };
 });
 

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# BLOCKING stage — 保持最小化：只做 bootloop 回滚计数，不写任何内核节点。
+# BLOCKING stage — 正常启动只计数；达到 bootloop 阈值时仅按归属记录安全回滚。
 # 内核节点由 service.sh / 守护进程在 late_start 之后再写。
 MODDIR=${0%/*}
 RUNDIR=/data/adb/k70u_smartgov
@@ -30,6 +30,29 @@ if [ "$n" -ge 5 ]; then
       case "$node" in
         */input_suspend) printf '0\n' > "$node" 2>/dev/null ;;
         */charging_enabled|*/en_power_path) printf '1\n' > "$node" 2>/dev/null ;;
+        */scaling_max_freq)
+          _pol_dir=${node%/*}
+          _pol_id=${_pol_dir##*/}
+          _mf="$RUNDIR/mine.cpu_${_pol_id}"
+          [ -f "$_mf" ] || continue
+          _mine=$(cat "$_mf" 2>/dev/null | tr -d '\r\n')
+          _cur=$(cat "$node" 2>/dev/null | tr -d '\r\n')
+          case "$_mine:$_cur" in *[!0-9:]*) continue ;; esac
+          # 仅当当前值仍严格属于模块时回滚，避免覆盖原厂动态限频。
+          [ -n "$_mine" ] && [ "$_cur" = "$_mine" ] || continue
+          # v2.1.6 完善（bug #5，与 restore_all 口径统一）：还原目标优先硬件满血
+          # cpuinfo_max_freq——快照可能抓到开机/温控瞬时残血值，写回等于替系统
+          # 永久限频；满血不可读时才兜底快照值。
+          _target=$val
+          _hwf="${_pol_dir}/cpuinfo_max_freq"
+          _hwv=''
+          [ -r "$_hwf" ] && _hwv=$(cat "$_hwf" 2>/dev/null | tr -d '\r\n')
+          case "$_hwv" in ''|*[!0-9]*) ;; *) _target=$_hwv ;; esac
+          case "$_target" in ''|*[!0-9]*) continue ;; esac
+          printf '%s\n' "$_target" > "$node" 2>/dev/null || continue
+          _after=$(cat "$node" 2>/dev/null | tr -d '\r\n')
+          [ "$_after" = "$_target" ] || echo "guard CPU restore verify failed: $_pol_id" >> "$RUNDIR/log/module.log"
+          ;;
         *) printf '%s\n' "$val" > "$node" 2>/dev/null ;;
       esac
     done < "$RUNDIR/backup.tsv"

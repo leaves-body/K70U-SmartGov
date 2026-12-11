@@ -56,10 +56,56 @@ lsp_fg() {
   printf '%s' "$_p"
 }
 
+# 校验指定包名进程是否仍在运行（防止息屏后游戏被杀、解锁桌面未触发 activityResumed 时误判）
+pkg_alive() {
+  [ -n "$1" ] || return 1
+  if command -v pidof >/dev/null 2>&1; then
+    pidof "$1" >/dev/null 2>&1 && return 0
+  fi
+  ps -A -o ARGS 2>/dev/null | grep -Fqx "$1"
+}
+
+# 无 LSPosed 兜底预筛：先用单次 ps 查已配置包名/游戏包名是否有活进程，没有则跳过 dumpsys
+candidate_alive() {
+  _ca_list=''
+  if is_on "$(cfg_get GAME_BOOST 1)"; then
+    _ca_list=$(cfg_get GAME_PKGS '')
+    if [ -f "$RUNDIR/game_pkgs.txt" ]; then
+      _ca_extra=$(tr '\n' ',' < "$RUNDIR/game_pkgs.txt" | tr -d '\r')
+      _ca_list="${_ca_list},${_ca_extra}"
+    fi
+  fi
+  if [ -f "$APPCFG" ]; then
+    _ca_app=$(awk -F'=' '/^[[:space:]]*#/ || /^[[:space:]]*$/ {next} $2 ~ /^(performance|balanced|powersave)$/ {printf "%s,", $1}' "$APPCFG" 2>/dev/null | tr -d '\r ')
+    _ca_list="${_ca_list},${_ca_app}"
+  fi
+  [ -n "$(printf '%s' "$_ca_list" | tr -d ', 	
+')" ] || return 1
+  _ca_ps=$(ps -A -o ARGS 2>/dev/null)
+  [ -n "$_ca_ps" ] || return 0
+  printf '%s\n' "$_ca_ps" | awk -v list="$_ca_list" '
+    BEGIN {
+      n = split(list, a, ",")
+      for (i = 1; i <= n; i++) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i])
+        if (a[i] != "") want[a[i]] = 1
+      }
+    }
+    {
+      p = $1
+      sub(/:.*/, "", p)
+      if (p in want) { found = 1; exit 0 }
+    }
+    END { exit (found ? 0 : 1) }
+  '
+}
+
 fg_pkg() {
-  # 1) LSP 实时通道：FgHook 在 activityResumed 时直写，免 binder/dumpsys
-  p=$(lsp_fg 2>/dev/null) || p=''
-  [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  # 1) LSP 实时通道：FgHook 在 activityResumed 时直写，免 binder/dumpsys（传 dumpsys_only 时跳过）
+  if [ "$1" != "dumpsys_only" ]; then
+    p=$(lsp_fg 2>/dev/null) || p=''
+    [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  fi
   # 2) 优先 mFocusedApp 再退回 mCurrentFocus，防止游戏侧边栏/悬浮窗抢焦点
   p=$(dmps window displays \
     | grep -E 'mFocusedApp' \
@@ -153,7 +199,12 @@ decide() {
     hard_hot=0
   fi
 
-  # 2) 充电电池温控必须先于游戏分支：边充边玩也不能绕过电池保护。
+  # 2) 充电电池温控：边充边玩电池过 46°C 很常见，旧版直接拍进省电档
+  #    (CPU 50%/GPU 55%)，120 帧游戏被压到 60 上下（v2.0.15 修复）。
+  #    游戏中改为 game_sustain 温和限频；电池 >=CHG_THERMAL_GAME_C(默认50)
+  #    仍进 sustain，>=55°C 真危险才进省电档。非游戏保持原保护不变。
+  is_game_pre=0
+  [ "$scr" = "on" ] && { [ "$fg_rule" = "performance" ] || [ "$game_hold" -gt 0 ]; } && is_game_pre=1
   cth=$(num "$(cfg_get CHG_THERMAL_C 46)")
   if [ "$cth" -gt 0 ] && is_charging "$chg"; then
     if [ "$t_batt" -ge "$cth" ]; then
@@ -161,15 +212,35 @@ decide() {
     elif [ "$t_batt" -le $((cth - 2)) ]; then
       chg_hot=0
     fi
-    if [ "${chg_hot:-0}" = "1" ]; then TARGET=powersave; REASON=chgheat; return 0; fi
+    if [ "${chg_hot:-0}" = "1" ]; then
+      _ctg=$(num "$(cfg_get CHG_THERMAL_GAME_C 50)")
+      [ "$_ctg" -le 0 ] && _ctg=50
+      if [ "$is_game_pre" = "1" ] && [ "$t_batt" -lt $((_ctg + 5)) ] && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
+        TARGET=game_sustain; REASON=chgheat_game; return 0
+      fi
+      TARGET=powersave; REASON=chgheat; return 0
+    fi
   else
     chg_hot=0
   fi
 
+  # 普通温度保护回差（4°C）：提前计算，供手动锁档与自动场景共享，避免 77↔78°C 震荡切档
+  guard=$(num "$(cfg_get THERMAL_GUARD_C 78)")
+  if [ "$guard" -gt 0 ]; then
+    if [ "$t_cpu" -ge "$guard" ]; then guard_hot=1
+    elif [ "$t_cpu" -le $((guard - 4)) ]; then guard_hot=0
+    fi
+  else
+    guard_hot=0
+  fi
+
   # 手动锁档也不能绕过温度保护；硬温控与充电电池保护已在上方优先执行。
+  # v2.1.1：复用 guard_hot 4°C 回差防抖；手锁 performance 过热先走温和 game_sustain。
   if [ -n "$locked_target" ]; then
-    guard=$(num "$(cfg_get THERMAL_GUARD_C 78)")
-    if [ "$guard" -gt 0 ] && [ "$t_cpu" -ge "$guard" ] && [ "$locked_target" != "powersave" ]; then
+    if [ "${guard_hot:-0}" = "1" ] && [ "$locked_target" != "powersave" ]; then
+      if [ "$locked_target" = "performance" ] && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
+        TARGET=game_sustain; REASON=game_thermal; return 0
+      fi
       TARGET=powersave; REASON=heat_locked; return 0
     fi
     TARGET=$locked_target; REASON=locked; return 0
@@ -179,14 +250,6 @@ decide() {
   #    仍由上面的硬温控与原厂 Thermal HAL 保留最终安全控制权。
   is_game=0
   [ "$scr" = "on" ] && { [ "$fg_rule" = "performance" ] || [ "$game_hold" -gt 0 ]; } && is_game=1
-  guard=$(num "$(cfg_get THERMAL_GUARD_C 78)")
-  if [ "$guard" -gt 0 ]; then
-    if [ "$t_cpu" -ge "$guard" ]; then guard_hot=1
-    elif [ "$t_cpu" -le $((guard - 4)) ]; then guard_hot=0
-    fi
-  else
-    guard_hot=0
-  fi
   if [ "$is_game" = "1" ]; then
     if [ "${guard_hot:-0}" = "1" ] && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
       TARGET=game_sustain; REASON=game_thermal; return 0
@@ -237,6 +300,16 @@ decide() {
   REASON=normal
 }
 
+# v2.0.17：检测到停用（管理器拨开关 / ctl.sh disable / 待卸载）先全量还原
+# 再退出。直接调 restore_all 而不走 ctl.sh restore，避免 daemon_stop 把
+# 守护自己杀掉导致还原中断。还原是幂等的，重复执行无副作用。
+shutdown_restore() {
+  slog "检测到模块停用，还原全部改动后守护退出"
+  restore_all >/dev/null 2>&1
+  rm -f "$RUNDIR/refresh.stamp" "$RUNDIR/gpu.state" "$PIDF" 2>/dev/null
+  exit 0
+}
+
 GSTICK=120
 REAP=20
 
@@ -258,11 +331,7 @@ force_reapply=0
 last_maint=0
 
 while :; do
-  [ -f "$RUNDIR/disabled" ] && {
-    slog "模块停用，守护退出"
-    rm -f "$PIDF"
-    exit 0
-  }
+  module_disabled && shutdown_restore
 
   # 每轮重读配置：WebUI/ctl.sh 改配置后立即生效，不再残留旧的 BYPASS_CHG 等值
   cfg_load
@@ -299,15 +368,27 @@ while :; do
 
   # 前台应用与分应用策略
   if [ "$scr" = "on" ]; then
-    # 两级识别：LSP 毫秒级通道优先，拿不到再走 dumpsys（fgsrc 供遥测/管理器显示）
+    # 两级识别：LSP 毫秒级通道优先，拿不到再走 ps 预筛 + dumpsys 兜底（fgsrc 供遥测/管理器显示）
     fg=$(lsp_fg 2>/dev/null) || fg=''
     if [ -n "$fg" ]; then
       fgsrc=lsp
-    else
-      fg=$(fg_pkg)
-      fgsrc=poll
+      fg_rule=$(app_rule "$fg" 2>/dev/null)
+      # 若 LSP 残留包名命中游戏档但进程已被系统杀死（如息屏后台清理后解锁），降级回 dumpsys 核实
+      if [ "$fg_rule" = "performance" ] && ! pkg_alive "$fg"; then
+        fg=''
+        fg_rule=''
+      fi
     fi
-    fg_rule=$(app_rule "$fg" 2>/dev/null)
+    if [ -z "$fg" ]; then
+      if candidate_alive; then
+        fg=$(fg_pkg dumpsys_only)
+        fgsrc=poll
+      else
+        fg=''
+        fgsrc=idle
+      fi
+      fg_rule=$(app_rule "$fg" 2>/dev/null)
+    fi
     if [ "$fg_rule" = "performance" ]; then
       if [ "$game_hold" -le 0 ]; then slog "识别到性能/游戏前台: $fg"; fi
       game_hold=$GSTICK
@@ -375,28 +456,82 @@ while :; do
     sh "$CTL" apply "$target" >/dev/null 2>&1
   fi
 
+  # 性能/游戏围栏：每周期顶回 PowerKeeper 压频/暗切 60Hz。
+  # v2.0.15：game_sustain 档同样围栏（旧版只认 performance，高温进 sustain
+  # 就停手，正是游戏锁 60 帧主因之一）
+  if { [ "$target" = "performance" ] || [ "$target" = "game_sustain" ]; } && [ "$scr" = "on" ]; then
+    # v2.0.18：游戏在前台才顶 CPU 上限；粘滞期日常应用只保刷新率
+    if [ "$fg_rule" = "performance" ]; then
+      sh "$CTL" fence >/dev/null 2>&1
+    else
+      sh "$CTL" fence refresh >/dev/null 2>&1
+    fi
+  fi
+
   slept=0
   if [ "$scr" = "on" ]; then
     iv=$(num "$(cfg_get POLL_SCREEN_ON 15)")
     [ "$iv" -lt 5 ] && iv=15
-    sleep "$iv"
-    slept=$iv
+    # v2.0.15：游戏期间 3 秒一片睡眠、每片补一次围栏——15 秒一轮太慢，
+    # Joyose/PowerKeeper 几秒就能把刷新率压回 60，玩家看到的基本全是 60 帧
+    if [ "$game_hold" -gt 0 ] && { [ "$target" = "performance" ] || [ "$target" = "game_sustain" ]; }; then
+      _need_fence=$(num "$(cfg_get PERF_LOCK_HZ 120)")
+      left=$iv
+      while [ "$left" -gt 0 ]; do
+        step=$left
+        [ "$step" -gt 6 ] && step=6
+        sleep "$step"
+        left=$((left - step))
+        slept=$((slept + step))
+        module_disabled && shutdown_restore
+        [ "$(screen_state_fast)" != "on" ] && [ "$(screen_state)" != "on" ] && break
+        if [ "$_need_fence" -ge 60 ]; then
+          if [ "$fg_rule" = "performance" ]; then
+            sh "$CTL" fence >/dev/null 2>&1
+          else
+            sh "$CTL" fence refresh >/dev/null 2>&1
+          fi
+        fi
+      done
+    else
+      # v2.0.17：分片睡眠，每 5s 查一次停用标记，拨开关后最迟 5s 还原
+      left=$iv
+      while [ "$left" -gt 0 ]; do
+        step=$left
+        [ "$step" -gt 5 ] && step=5
+        sleep "$step"
+        left=$((left - step))
+        slept=$((slept + step))
+        module_disabled && shutdown_restore
+      done
+    fi
   else
     iv=$(num "$(cfg_get POLL_SCREEN_OFF 120)")
     [ "$iv" -lt 30 ] && iv=120
-    # 息屏分片睡眠：每 10s 醒一次看屏幕，屏幕一亮立即重判定（消除早晨最长 2 分钟切档延迟）
+    # 息屏分片睡眠（v2.1.1）：每 20s 醒一次并用 screen_state_fast 纯读 sysfs 背光（零 dumpsys），
+    # 亮屏瞬间背光 >0 立刻跳出重判定，避免整晚每 10s 调一次 dumpsys power 产生无谓唤醒。
     left=$iv
     while [ "$left" -gt 0 ]; do
       step=$left
-      [ "$step" -gt 10 ] && step=10
+      [ "$step" -gt 20 ] && step=20
       sleep "$step"
       left=$((left - step))
       slept=$((slept + step))
-      [ "$(screen_state)" = "on" ] && break
+      module_disabled && shutdown_restore
+      [ "$(screen_state_fast)" = "on" ] && break
     done
   fi
 
-  [ "$game_hold" -gt 0 ] && game_hold=$((game_hold - slept))
+  # v2.0.18：游戏不在前台时粘滞 3 倍速衰减——60s 粘滞在日常应用里约 20s
+  # 就退回均衡档降温，切小窗/回个消息再回游戏仍来得及，不再把性能档
+  # 顶满整个粘滞期（实测 240s 粘滞是日常发热+高功耗尖峰的主因之一）。
+  if [ "$game_hold" -gt 0 ]; then
+    if [ "$scr" = "on" ] && [ "$fg_rule" != "performance" ]; then
+      game_hold=$((game_hold - slept * 3))
+    else
+      game_hold=$((game_hold - slept))
+    fi
+  fi
   [ "$game_hold" -lt 0 ] && game_hold=0
   tick=$((tick + 1))
 done
