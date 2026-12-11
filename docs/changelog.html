@@ -12,7 +12,7 @@
   <nav class="nav">
     <a class="brand" href="index.html">
       <span class="brand-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
-      SmartGov <small>v2.1.0</small>
+      SmartGov <small>v2.1.6</small>
     </a>
     <div class="nav-links"><a href="index.html">首页</a><a href="guide.html">使用教程</a><a href="changelog.html" class="act">更新日志</a><a href="faq.html">常见问题</a></div>
     <button class="icon-btn" id="bTheme" title="切换深浅色" aria-label="切换主题">
@@ -24,7 +24,11 @@
 <main class="wrap">
 <div class="page-hd"><h1>更新日志</h1><p>模块与 SmartGov Manager 管理器版本演进记录</p></div>
 <section class="log-list">
-  <div class="log-item"><div class="log-ver latest">v2.1.0</div><div class="log-body"><h3>CPU/PPM 温控协同重构 · 状态恢复更准确</h3><p>围栏改为只管理显示策略（120Hz 重申 + SF 模式锁），不再反击 CPU/PPM，避免覆盖稳帧限频与对抗原厂温控；PPM 按簇恢复首次写入前的原值；配置写入增加字段级校验（越界参数拒绝落盘）。配套 App v0.8.0：新增「游戏显示硬锁」开关。</p></div></div>
+  <div class="log-item"><div class="log-ver latest">v2.1.6</div><div class="log-body"><h3>恢复与让位全面加固（10 处修复）</h3><p>GPU 多后端写入修复（v2/v2freq/v1 节点白名单）；恢复/卸载按归属让位释放，绝不顶穿原厂温控限制；CPU 释放一律回到硬件满血，根治残血快照焊死；PPM 快照防污染与归属校验、配置校验加固。配套 App v0.8.1：补「MTK 游戏节点联动」开关。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.1.5</div><div class="log-body"><h3>恢复链严格归属化</h3><p>卸载与全量还原链路按归属记录逐节点校验并写后回读验证，失败保留快照与归属记录供重试，绝不盲目写回；无法确认归属时一律让位。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.1.4</div><div class="log-body"><h3>PPM 归属与恢复闭环加固</h3><p>PPM 写入前严格比对当前值（被原厂温控/他方改写即让位）；首次写入先确保快照落盘、失败关闭；恢复写后回读验证。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.1.1</div><div class="log-body"><h3>省电与防误判修复 · MTK 游戏节点联动</h3><p>修 A720 地板永不触发、息屏省电分片唤醒提速、前台识别防误判、温度回差防震荡；新增 MT6989 FPSGO / GED 余量 / MIgT 联动（MTK_GAME_TUNE，默认开，写前备份可还原）。</p></div></div>
+  <div class="log-item"><div class="log-ver">v2.1.0</div><div class="log-body"><h3>CPU/PPM 温控协同重构 · 状态恢复更准确</h3><p>围栏改为只管理显示策略（120Hz 重申 + SF 模式锁），不再反击 CPU/PPM，避免覆盖稳帧限频与对抗原厂温控；PPM 按簇恢复首次写入前的原值；配置写入增加字段级校验（越界参数拒绝落盘）。配套 App v0.8.0：新增「游戏显示硬锁」开关。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.18</div><div class="log-body"><h3>修日常小卡 + 高功耗（粘滞/围栏收敛）</h3><p>游戏粘滞期只保刷新率不顶 CPU、3 倍速衰减更快回均衡降温；电池过热不再跟原厂温控硬顶频率；围栏瘦身：SF 锁/PPM 写入按需执行，消除周期性掉帧。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.17</div><div class="log-body"><h3>修「拨开关关模块不还原」</h3><p>统一停用判定（覆盖管理器开关 / 待卸载标记），检测到停用先全量还原再退出，拨开关最迟 5 秒内生效，不再残留锁频。</p></div></div>
   <div class="log-item"><div class="log-ver">v2.0.16</div><div class="log-body"><h3>修游戏周期性掉帧 · 恢复 LTPO 变刷</h3><p>围栏不再强制 min_refresh_rate（min=peak 锁死变刷导致小窗/状态栏内容抖动）；settings 哨兵检查使围栏常态零开销。</p></div></div>
