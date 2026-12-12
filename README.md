@@ -1,40 +1,16 @@
-<div align="center">
-  <img src="assets/logo.svg" width="132" alt="K70U SmartGov" />
+# K70U 智能省电流畅调度 v2.1.6
 
-  <h1>K70U SmartGov</h1>
-
-  <p><b>Smart Governor for Redmi K70 Ultra</b><br />
-可高度自适应的 Redmi K70 至尊版 · 智能场景调度模块</p>
-
-  <p>
-    <a href="https://leaves-body.github.io/K70U-SmartGov/">官网</a>
-    ·
-    <a href="https://github.com/leaves-body/K70U-SmartGov/releases">Releases</a>
-    ·
-    <a href="https://github.com/leaves-body/K70U-SmartGov/issues">反馈</a>
-  </p>
-
-  <p>
-    <a href="https://github.com/leaves-body/K70U-SmartGov/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/leaves-body/K70U-SmartGov?label=release&color=2f3640&labelColor=555" /></a>
-    <a href="https://github.com/leaves-body/K70U-SmartGov/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/leaves-body/K70U-SmartGov?label=stars&color=2f3640&labelColor=555" /></a>
-    <a href="https://github.com/leaves-body/K70U-SmartGov/issues"><img alt="issues" src="https://img.shields.io/github/issues/leaves-body/K70U-SmartGov?label=issues&color=2f3640&labelColor=555" /></a>
-    <img alt="android" src="https://img.shields.io/badge/Android-14%2B-3ddc84?labelColor=555" />
-    <img alt="root" src="https://img.shields.io/badge/Magisk%20KernelSU%20APatch-8b5cf6?labelColor=555" />
-    <img alt="version" src="https://img.shields.io/badge/version-v2.1.6-3277f6?labelColor=555" />
-  </p>
-</div>
-
----
-
-## 简介
-
-**K70U SmartGov** 是面向 **Redmi K70 至尊版 / K70 Ultra / Xiaomi 14T Pro**（代号 `rothko`，MT6989 天玑 9300+，HyperOS）的智能场景调度模块。
+面向 **Redmi K70 至尊版 / K70 Ultra / Xiaomi 14T Pro**（代号 `rothko`，MT6989 天玑 9300+，HyperOS）的智能场景调度模块。
 Magisk / KernelSU / APatch 通用，全参数可一键还原。
-
-刷入即用、无需任何设置——模块会**自动识别你在干什么**（日常 / 游戏 / 息屏 / 夜间 / 低电量 / 过热 / 充电），实时在「均衡 / 省电 / 性能」三档间切换，**日常省电、游戏满血、过热自动降温**，全参数可还原，开机失败自动回滚，临时 Root 也安心。
 
 > 本模块为作者独立原创开发，专为 Redmi K70 至尊版深度定制，所有参数基于本机实测校准。
 > **不保证其他机型兼容。刷入前请备份。**
+
+---
+
+## 一句话介绍
+
+刷入即用、无需任何设置——模块会**自动识别你在干什么**（日常 / 游戏 / 息屏 / 夜间 / 低电量 / 过热 / 充电），实时在「均衡 / 省电 / 性能」三档间切换，**日常省电、游戏满血、过热自动降温**，全参数可还原，开机失败自动回滚，临时 Root 也安心。
 
 ## 为什么选它
 

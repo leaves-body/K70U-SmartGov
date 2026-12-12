@@ -122,8 +122,14 @@ fg_pkg() {
     | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
     | head -n 1 | cut -d/ -f1)
   [ -n "$p" ] && { printf '%s' "$p"; return 0; }
-  dmps activity activities \
+  p=$(dmps activity activities \
     | grep -E 'topResumedActivity|mResumedActivity' \
+    | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
+    | head -n 1 | cut -d/ -f1)
+  [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  dmps activity top \
+    | grep -E 'ACTIVITY ' \
+    | tail -n 1 \
     | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
     | head -n 1 | cut -d/ -f1
 }
@@ -234,6 +240,16 @@ decide() {
     guard_hot=0
   fi
 
+  # 游戏电池温度前置稳帧门（2°C 回差）：在撞上 43-44°C 原厂强降频墙前提前温和控功耗稳帧
+  gbs=$(num "$(cfg_get GAME_BATT_SUSTAIN_C 41)")
+  if [ "$gbs" -gt 0 ]; then
+    if [ "$t_batt" -ge "$gbs" ]; then batt_sustain_hot=1
+    elif [ "$t_batt" -le $((gbs - 2)) ]; then batt_sustain_hot=0
+    fi
+  else
+    batt_sustain_hot=0
+  fi
+
   # 手动锁档也不能绕过温度保护；硬温控与充电电池保护已在上方优先执行。
   # v2.1.1：复用 guard_hot 4°C 回差防抖；手锁 performance 过热先走温和 game_sustain。
   if [ -n "$locked_target" ]; then
@@ -251,7 +267,7 @@ decide() {
   is_game=0
   [ "$scr" = "on" ] && { [ "$fg_rule" = "performance" ] || [ "$game_hold" -gt 0 ]; } && is_game=1
   if [ "$is_game" = "1" ]; then
-    if [ "${guard_hot:-0}" = "1" ] && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
+    if { [ "${guard_hot:-0}" = "1" ] || [ "${batt_sustain_hot:-0}" = "1" ]; } && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
       TARGET=game_sustain; REASON=game_thermal; return 0
     fi
     TARGET=performance; REASON=game; return 0
@@ -323,6 +339,7 @@ t_hard=0
 t_batt=0
 chg_hot=0
 guard_hot=0
+batt_sustain_hot=0
 low_hit=0
 scr_last=''
 hard_hot=0
@@ -346,7 +363,7 @@ while :; do
 
   # 亮屏瞬间 = 新会话：重置温度/电量闩锁，防止昨晚闩住的省电档被陈旧值带进白天
   if [ "$scr" = "on" ] && [ "$scr_last" != "on" ]; then
-    guard_hot=0; low_hit=0; chg_hot=0; hard_hot=0
+    guard_hot=0; batt_sustain_hot=0; low_hit=0; chg_hot=0; hard_hot=0
     force_reapply=1
     slog "屏幕点亮，重置温度/电量闩锁"
   fi
@@ -380,8 +397,8 @@ while :; do
       fi
     fi
     if [ -z "$fg" ]; then
-      if candidate_alive; then
-        fg=$(fg_pkg dumpsys_only)
+      fg=$(fg_pkg dumpsys_only)
+      if [ -n "$fg" ]; then
         fgsrc=poll
       else
         fg=''

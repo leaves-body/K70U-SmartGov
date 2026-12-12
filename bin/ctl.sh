@@ -302,6 +302,20 @@ do_telemetry() {
     case "$_fp" in ''|*[!A-Za-z0-9._]*) ;; *) fg=$_fp ;; esac
   fi
   [ -z "$fg" ] && fg=$(field foreground)
+  if { [ -z "$fg" ] || [ "$fg" = "none" ]; } && [ "$scr" = "on" ]; then
+    _live_fg=$(dmps window displays \
+      | grep -E 'mFocusedApp|mCurrentFocus' \
+      | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
+      | head -n 1 | cut -d/ -f1)
+    if [ -z "$_live_fg" ]; then
+      _live_fg=$(dmps activity top \
+        | grep -E 'ACTIVITY ' \
+        | tail -n 1 \
+        | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
+        | head -n 1 | cut -d/ -f1)
+    fi
+    [ -n "$_live_fg" ] && fg=$_live_fg
+  fi
   [ -z "$fg" ] && fg=none
   fgsrc=$(field fgsrc); [ -z "$fgsrc" ] && fgsrc=poll
   night=$(field night); [ -z "$night" ] && night=0
