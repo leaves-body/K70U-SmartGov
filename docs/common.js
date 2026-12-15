@@ -87,19 +87,38 @@ function copyCmd(text, label) {
     var el = document.getElementById(id);
     if (el && val !== undefined && val !== null && val !== '') el.textContent = String(val);
   }
-  var shields = 'https://img.shields.io/github/';
+  function getJSON(url) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        resolve(null);
+      }, 8000);
+      var init = undefined;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      if (ctrl) init = { signal: ctrl.signal };
+      function finish(v) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(v);
+      }
+      try {
+        fetch(url, init)
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(finish)
+          .catch(function () { finish(null); });
+      } catch (e) { finish(null); }
+    });
+  }
   try {
-    fetch(shields + 'downloads/leaves-body/K70U-SmartGov/total.json')
-      .then(function (r) { return r.json(); })
-      .then(function (j) { if (j && j.value) setT('ftDl', j.value); })
-      .catch(function () {});
-    fetch(shields + 'v/release/leaves-body/K70U-SmartGov.json')
-      .then(function (r) { return r.json(); })
-      .then(function (j) { if (j && j.value) setT('ftVer', j.value); })
-      .catch(function () {});
-    fetch('https://abacus.jasoncameron.dev/hit/leaves-body/K70U-SmartGov')
-      .then(function (r) { return r.json(); })
-      .then(function (j) { if (j && typeof j.value === 'number') setT('ftPv', j.value); })
-      .catch(function () {});
+    var shields = 'https://img.shields.io/github/';
+    getJSON(shields + 'downloads/leaves-body/K70U-SmartGov/total.json')
+      .then(function (j) { if (j && j.value) setT('ftDl', j.value); });
+    getJSON(shields + 'v/release/leaves-body/K70U-SmartGov.json')
+      .then(function (j) { if (j && j.value) setT('ftVer', j.value); });
+    getJSON('https://abacus.jasoncameron.dev/hit/leaves-body/K70U-SmartGov')
+      .then(function (j) { if (j && typeof j.value === 'number') setT('ftPv', j.value); });
   } catch (e) {}
 })();
