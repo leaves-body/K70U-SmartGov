@@ -23,7 +23,12 @@ gpu_devfreq_dir() {
   return 1
 }
 
+_GPU_OPP_CACHE=''
 gpu_opp_mhz() {
+  if [ -n "$_GPU_OPP_CACHE" ]; then
+    printf '%s\n' "$_GPU_OPP_CACHE"
+    return 0
+  fi
   d=$(gpu_devfreq_dir)
   if [ -n "$d" ] && [ -f "$d/available_frequencies" ]; then
     out=$(tr ' ' '\n' < "$d/available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | \
@@ -31,16 +36,16 @@ gpu_opp_mhz() {
         case "$h" in *[!0-9]*) continue ;; esac
         if [ "$h" -gt 10000000 ]; then printf '%s\n' $((h / 1000000)); elif [ "$h" -gt 10000 ]; then printf '%s\n' $((h / 1000)); else printf '%s\n' "$h"; fi
       done | sort -n | uniq)
-    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+    [ -n "$out" ] && { _GPU_OPP_CACHE=$out; printf '%s\n' "$out"; return 0; }
   fi
   for f in "$GPUV2_DIR/gpu_avail_opp_table" "$GPUV2_DIR/gpu_working_opp_table" \
            "$GPUV2_DIR/gpufreq_status" "$GPUV1_DIR/gpufreq_opp_dump"; do
     [ -f "$f" ] || continue
     out=$(grep -oE '[0-9]+[[:space:]]*MHz' "$f" 2>/dev/null | sed 's/[^0-9]//g' | sort -n | uniq)
-    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+    [ -n "$out" ] && { _GPU_OPP_CACHE=$out; printf '%s\n' "$out"; return 0; }
     out=$(grep -oE '[0-9]{6,7}[[:space:]]*(kHz|KHz|khz)' "$f" 2>/dev/null | sed 's/[^0-9]//g' | \
       while read -r k; do printf '%s\n' $((k / 1000)); done | sort -n | uniq)
-    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+    [ -n "$out" ] && { _GPU_OPP_CACHE=$out; printf '%s\n' "$out"; return 0; }
   done
   return 1
 }
@@ -285,6 +290,8 @@ gpu_release() {
     return 0
   fi
   ok=0
+  _g_pending=0
+  _g_yield=0
   tbl=$(gpu_opp_mhz)
   top=''
   [ -n "$tbl" ] && top=$(printf '%s\n' "$tbl" | tail -n 1)
@@ -306,10 +313,15 @@ gpu_release() {
       _cur=$(gpu_v2_cur_mhz 2>/dev/null) || _cur=''
       if [ -n "$_cur" ] && [ -n "$top" ] && [ "$_cur" -lt "$top" ] 2>/dev/null; then
         warn_always "GPU 恢复让位: fix_target_opp_index 当前 ${_cur}MHz 非我方记录(${_gmine:-无})，保留原厂限制"
+        _g_yield=1
       fi
     fi
     if [ "$_do" = "1" ]; then
-      printf '%s\n' "-1/-1" > "$GPUV2_DIR/fix_target_opp_index" 2>/dev/null && ok=1
+      if printf '%s\n' "-1/-1" > "$GPUV2_DIR/fix_target_opp_index" 2>/dev/null; then
+        ok=1
+      else
+        _g_pending=1
+      fi
     fi
   fi
 
@@ -324,10 +336,15 @@ gpu_release() {
       _do=1
     elif [ -n "$_curm" ] && [ -n "$top" ] && [ "$_curm" -lt "$top" ] 2>/dev/null; then
       warn_always "GPU 恢复让位: $_f 当前 ${_curm}MHz 非我方记录(${_gmine:-无})，保留原厂限制"
+      _g_yield=1
     fi
     if [ "$_do" = "1" ]; then
-      printf '%s\n' "-1" > "$_f" 2>/dev/null && ok=1
-      log gpu "release $_f"
+      if printf '%s\n' "-1" > "$_f" 2>/dev/null; then
+        ok=1
+        log gpu "release $_f"
+      else
+        _g_pending=1
+      fi
     fi
   done
 
@@ -341,12 +358,13 @@ gpu_release() {
       _do=1
     elif [ -n "$_curm" ] && [ -n "$top" ] && [ "$_curm" -lt "$top" ] 2>/dev/null; then
       warn_always "GPU 恢复让位: GED 上限 ${_curm}MHz 非我方记录(${_gmine:-无})，保留原厂限制"
+      _g_yield=1
     fi
     if [ "$_do" = "1" ]; then
       if [ -n "$top" ]; then
-        w "$GED_UPBOUND" $((top * 1000)) 2>/dev/null && ok=1
+        if w "$GED_UPBOUND" $((top * 1000)) 2>/dev/null; then ok=1; else _g_pending=1; fi
       else
-        rw "$GED_UPBOUND" 2>/dev/null && ok=1
+        if rw "$GED_UPBOUND" 2>/dev/null; then ok=1; else _g_pending=1; fi
       fi
     fi
   fi
@@ -362,20 +380,30 @@ gpu_release() {
       _do=1
     elif [ -n "$_curm" ] && [ -n "$top" ] && [ "$_curm" -lt "$top" ] 2>/dev/null; then
       warn_always "GPU 恢复让位: devfreq 上限 ${_curm}MHz 非我方记录(${_gmine:-无})，保留原厂限制"
+      _g_yield=1
     fi
     if [ "$_do" = "1" ]; then
       if [ -n "$top" ]; then
-        w "$d/max_freq" $((top * 1000000)) 2>/dev/null && ok=1
+        if w "$d/max_freq" $((top * 1000000)) 2>/dev/null; then ok=1; else _g_pending=1; fi
       else
-        rw "$d/max_freq" 2>/dev/null && ok=1
+        if rw "$d/max_freq" 2>/dev/null; then ok=1; else _g_pending=1; fi
       fi
     fi
   fi
 
-  mine_del "gpu.max"
-  rm -f "$GUI" 2>/dev/null
-  [ "$ok" = "1" ] && printf 'GPU 锁定已解除，满血 %sMHz，交回内核调度\n' "${top:-原值}"
-  return 0
+  if [ "$_g_pending" = "0" ]; then
+    if [ "$_g_yield" = "1" ]; then
+      # 让位是正确行为：保留恢复记录待原厂限制解除后再清，但不报失败
+      printf 'GPU 已释放我方锁定；原厂限制保留中，恢复记录已保留\n'
+      return 0
+    fi
+    mine_del "gpu.max"
+    rm -f "$GUI" 2>/dev/null
+    [ "$ok" = "1" ] && printf 'GPU 锁定已解除，满血 %sMHz，交回内核调度\n' "${top:-原值}"
+    return 0
+  fi
+  warn_always "GPU 释放未完全完成（写入失败），已保留恢复记录"
+  return 1
 }
 
 gpu_apply_max() {
@@ -437,10 +465,11 @@ pct_to_mhz() {
 
 gpu_apply_profile() {
   p=$1
+  module_disabled && return 0
   is_on "$(cfg_get GPU_CTRL 1)" || return 0
   case "$p" in
     game_sustain)
-      pct=$(num "$(cfg_get GAME_SUSTAIN_GPU_PCT 90)")
+      pct=$(num "$(cfg_get GAME_SUSTAIN_GPU_PCT 95)")
       if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then gpu_release; return $?; fi
       m=$(pct_to_mhz "$pct")
       case "$m" in ''|*[!0-9]*) gpu_release; return $? ;; esac
@@ -509,8 +538,12 @@ case "$CMD" in
     printf '%s\n' "$_rmx"
     ;;
   status)  do_status ;;
-  set)     gpu_apply_max "$2" ;;
+  set)
+    module_disabled && { printf '模块已停用，未修改 GPU 上限\n'; exit 1; }
+    gpu_apply_max "$2"
+    ;;
   pct)
+    module_disabled && { printf '模块已停用，未修改 GPU 上限\n'; exit 1; }
     p_val=$(num "$2")
     if [ "$p_val" -le 0 ] || [ "$p_val" -ge 100 ]; then
       printf 'manual\n' > "$GUI" 2>/dev/null
@@ -542,4 +575,5 @@ case "$CMD" in
     printf '  gpu.sh restore         按归属解除（保留他方限制）\n'
     ;;
 esac
-exit 0
+_gpu_rc=$?
+exit $_gpu_rc

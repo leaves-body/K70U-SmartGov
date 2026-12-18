@@ -20,7 +20,7 @@
     <a href="https://github.com/leaves-body/K70U-SmartGov/issues"><img alt="issues" src="https://img.shields.io/github/issues/leaves-body/K70U-SmartGov?label=issues&color=2f3640&labelColor=555" /></a>
     <img alt="android" src="https://img.shields.io/badge/Android-14%2B-3ddc84?labelColor=555" />
     <img alt="root" src="https://img.shields.io/badge/Magisk%20KernelSU%20APatch-8b5cf6?labelColor=555" />
-    <img alt="version" src="https://img.shields.io/badge/version-v2.1.6-3277f6?labelColor=555" />
+    <img alt="version" src="https://img.shields.io/badge/version-v2.2.2-3277f6?labelColor=555" />
   </p>
 </div>
 
@@ -87,7 +87,7 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 ## 刷入方法
 
-1. 下载 `K70U-SmartGov-v2.1.6.zip`（Releases 页）
+1. 下载 `K70U-SmartGov-v2.2.2.zip`（Releases 页）
 2. 打开 Magisk / KernelSU / APatch → 模块 → 从本地安装，选择 ZIP
 3. 重启完成，**无需任何设置**，模块自动开始工作
 4. 在模块管理器点「打开 WebUI」即可查看实时状态与自定义设置
@@ -99,7 +99,11 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 ## 更新日志
 
-### v2.1.8（当前版本）—— 稳定性修复
+### v2.2.2（当前版本）—— HyperOS 增强联动 · ZRAM 调校 · 守护与开机显示补齐
+- 新增开发者模式 HyperOS 增强联动：游戏旁路供电、充电上限保护 80/85/90/95%、性能档 `speed_mode` 与关闭智能动态刷新率、DDR 总线地板、待机内核追踪与日志降噪，关闭或卸载自动还原；新增 ZRAM 调校（swappiness 10–100），原值独立备份，停用/卸载回读校验还原。
+- 守护启动增加 PID/cmdline 确认；自动切档 `nofence` 仍下发 HyperOS / Joyose 联动，新增 `ctl.sh display` 补齐开机 framework 就绪后的刷新率策略与联动；Bootloop 回滚支持 PPM 原值 `-1`，节点原值备份改为精确匹配。配套管理器 v1.2.2：开发者模式温控 / CPU / ZRAM 子开关与一键场景预设、应用名原生读取、修复充电上限高亮与更新弹窗滚动。
+
+### v2.1.8 —— 稳定性修复
 - 修 `restore_all` 尚有待恢复节点时误报“全部还原成功”，失败如实返回；`restore` / `disable` 状态按实际结果显示，停用即停调度、保留备份与归属记录。刷新率 `min_refresh_rate` 交还系统管理，守护停止提速并防 PID 误杀。配套 App v0.8.13。
 
 ### v2.1.7 —— 前台检测修复 · 游戏电池前置稳帧

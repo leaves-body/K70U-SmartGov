@@ -33,17 +33,45 @@ cur_profile() {
   printf '%s' "$p"
 }
 
+require_root() {
+  _uid=$(id -u 2>/dev/null)
+  case "$_uid" in
+    0) return 0 ;;
+    *)
+      printf '错误: 权限不足（当前 uid=%s），请使用 root (su -c) 执行此操作\n' "${_uid:-unknown}" >&2
+      exit 1
+      ;;
+  esac
+}
+
+disable_reason_label() {
+  case "$(module_disable_reason)" in
+    user)           printf '用户主动停用' ;;
+    manager)        printf '管理器开关停用' ;;
+    bootloop_guard) printf 'Bootloop 自动保护触发' ;;
+    remove)         printf '等待卸载' ;;
+    *)              printf '启用' ;;
+  esac
+}
+
 daemon_running() {
   [ -f "$PIDF" ] || return 1
-  pid=$(head -n 1 "$PIDF" 2>/dev/null | tr -d '\r')
-  [ -z "$pid" ] && return 1
+  pid=$(head -n 1 "$PIDF" 2>/dev/null | tr -cd '0-9')
+  [ -n "$pid" ] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
+  # v2.2.2：校验 /proc/$pid/cmdline 确为 scened.sh，杜绝 PID 复用导致的状态误判
+  if [ -r "/proc/$pid/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash) .*scened\.sh( |$)' || return 1
+  fi
   printf '%s' "$pid"
   return 0
 }
 
 daemon_start() {
-  module_disabled && return 0
+  if module_disabled; then
+    log warn "模块已停用（$(disable_reason_label)），拒绝启动守护"
+    return 1
+  fi
   is_on "$(cfg_get SCENE_ENABLE 1)" || return 0
   if daemon_running >/dev/null 2>&1; then return 0; fi
   [ -f "$SCENED" ] || return 1
@@ -52,19 +80,68 @@ daemon_start() {
   else
     sh "$SCENED" </dev/null >/dev/null 2>&1 &
   fi
-  sleep 1
-  log info "守护进程已拉起"
+  # v2.2.2：等待上限放宽到 2 秒（40×0.05s）并回读 PID/cmdline 校验，失败必须返回非 0
+  _ds_i=0
+  while [ "$_ds_i" -lt 40 ]; do
+    daemon_running >/dev/null 2>&1 && break
+    sleep 0.05
+    _ds_i=$((_ds_i + 1))
+  done
+  if daemon_running >/dev/null 2>&1; then
+    log info "守护进程已拉起"
+    return 0
+  fi
+  log warn "守护进程启动超时，未检测到运行中的 scened.sh"
+  return 1
 }
 
 daemon_stop() {
-  for _p in /proc/[0-9]*; do
-    _pid=${_p##*/}
-    [ "$_pid" = "$$" ] && continue
-    [ -r "$_p/cmdline" ] || continue
-    if tr '\0' ' ' < "$_p/cmdline" 2>/dev/null | grep -q 'scened\.sh'; then
-      kill "$_pid" 2>/dev/null
+  _fast_stopped=0
+  if [ -f "$PIDF" ]; then
+    _old=$(head -n 1 "$PIDF" 2>/dev/null | tr -d '\r')
+    case "$_old" in
+      ''|*[!0-9]*) ;;
+      *)
+        # v2.2.0：校验 /proc/$_old/cmdline 确为 scened.sh 再 kill，防止 PID 被系统复用后误杀无辜进程
+        if [ "$_old" != "$$" ] && [ "$_old" != "$PPID" ] && [ -r "/proc/$_old/cmdline" ]; then
+          if tr '\0' ' ' < "/proc/$_old/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash) .*scened\.sh( |$)'; then
+            kill "$_old" 2>/dev/null
+            _dw_i=0
+            while [ "$_dw_i" -lt 12 ]; do
+              if ! kill -0 "$_old" 2>/dev/null; then
+                _fast_stopped=1
+                break
+              fi
+              sleep 0.05
+              _dw_i=$((_dw_i + 1))
+            done
+          fi
+        fi
+        ;;
+    esac
+  fi
+  if [ "$_fast_stopped" != "1" ]; then
+    if command -v pgrep >/dev/null 2>&1; then
+      for _pid in $(pgrep -f 'scened\.sh' 2>/dev/null); do
+        [ "$_pid" = "$$" ] && continue
+        [ "$_pid" = "$PPID" ] && continue
+        [ -r "/proc/$_pid/cmdline" ] || continue
+        if tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash) .*scened\.sh( |$)'; then
+          kill "$_pid" 2>/dev/null
+        fi
+      done
+    else
+      for _p in /proc/[0-9]*; do
+        _pid=${_p##*/}
+        [ "$_pid" = "$$" ] && continue
+        [ "$_pid" = "$PPID" ] && continue
+        [ -r "$_p/cmdline" ] || continue
+        if tr '\0' ' ' < "$_p/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash) .*scened\.sh( |$)'; then
+          kill "$_pid" 2>/dev/null
+        fi
+      done
     fi
-  done
+  fi
   rm -f "$PIDF" 2>/dev/null
   rmdir "$RUNDIR/scened.lock" 2>/dev/null
   log info "守护进程已停止"
@@ -73,7 +150,16 @@ daemon_stop() {
 REFRESH_STAMP=$RUNDIR/refresh.stamp
 apply_refresh() {
   p=$1
-  is_on "$(cfg_get REFRESH_ENABLE 0)" || return 0
+  if ! is_on "$(cfg_get REFRESH_ENABLE 0)"; then
+    if [ -f "$REFRESH_STAMP" ]; then
+      restore_setting_key system peak_refresh_rate
+      restore_setting_key secure user_refresh_rate
+      restore_setting_key secure miui_refresh_rate
+      rm -f "$REFRESH_STAMP" 2>/dev/null
+      log set "刷新率省电已关闭，已按备份还原刷新率设置"
+    fi
+    return 0
+  fi
   module_disabled && return 0
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
 
@@ -89,18 +175,18 @@ apply_refresh() {
     orig=''
     [ -f "$SBAK" ] && orig=$(awk -F'|' -v p="$key" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
     if [ -z "$orig" ]; then
-      prevv=$(settings get secure "$k" 2>/dev/null)
+      prevv=$(fast_settings get secure "$k" 2>/dev/null)
       [ -z "$prevv" ] && prevv=null
       printf '%s|%s\n' "$key" "$prevv" >> "$SBAK" 2>/dev/null
       orig=$prevv
     fi
     if [ "$p" = "powersave" ]; then
-      [ "$orig" != "$hz" ] && settings put secure "$k" "$hz" >/dev/null 2>&1
+      [ "$orig" != "$hz" ] && fast_settings put secure "$k" "$hz" >/dev/null 2>&1
     else
       if [ "$orig" = "null" ]; then
-        settings delete secure "$k" >/dev/null 2>&1
+        fast_settings delete secure "$k" >/dev/null 2>&1
       else
-        settings put secure "$k" "$orig" >/dev/null 2>&1
+        fast_settings put secure "$k" "$orig" >/dev/null 2>&1
       fi
     fi
   done
@@ -108,29 +194,6 @@ apply_refresh() {
 }
 
 GAME_FPS_STAMP=$RUNDIR/gamefps.stamp
-restore_setting_key() {
-  _ns=$1; _k=$2; _key="${_ns}:${_k}"
-  [ -f "$SBAK" ] || return 0
-  _orig=$(awk -F'|' -v p="$_key" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
-  [ -n "$_orig" ] || return 0
-  # v2.0.15 防备份污染：刷新率原值若 <=60（被 PowerKeeper 压过时抓的），删除交还系统默认，绝不写回锁 60
-  case "$_k" in
-    min_refresh_rate|peak_refresh_rate|user_refresh_rate|miui_refresh_rate)
-      _oi=${_orig%%.*}
-      case "$_oi" in ''|*[!0-9]*) _oi=0 ;; esac
-      if [ "$_orig" = "null" ] || [ "$_oi" -le 60 ]; then
-        settings delete "$_ns" "$_k" >/dev/null 2>&1
-        return 0
-      fi
-      ;;
-  esac
-  if [ "$_orig" = "null" ]; then
-    settings delete "$_ns" "$_k" >/dev/null 2>&1
-  else
-    settings put "$_ns" "$_k" "$_orig" >/dev/null 2>&1
-  fi
-}
-
 # 从 SurfaceFlinger 探测目标刷新率对应的 0-based config index（与 Scene 锁 120Hz 原理一致）
 sf_find_mode_idx() {
   _want=$1
@@ -164,42 +227,96 @@ perf_unfence() {
     restore_setting_key system POWER_PERFORMANCE_MODE_OPEN
     restore_setting_key secure user_refresh_rate
     restore_setting_key secure miui_refresh_rate
+    hyperos_link_restore
     rm -f "$GAME_FPS_STAMP" 2>/dev/null
-  fi
-  if [ -f "$RUNDIR/joyose.suppressed" ]; then
-    cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
-    cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
-    rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
   fi
 }
 
+# Joyose 抑制独立于 perf_fence：SF 锁关闭时 perf_fence 会 perf_unfence，
+# 不能连带恢复 joyose；仅由 apply_game_120 按档位+配置决定。
+joyose_suppress() {
+  [ -f "$RUNDIR/joyose.suppressed" ] && return 0
+  _jok=0
+  cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND ignore >/dev/null 2>&1 && _jok=1
+  cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1 && _jok=1
+  if [ "$_jok" = "1" ]; then
+    printf '1\n' > "$RUNDIR/joyose.suppressed" 2>/dev/null
+    log set "joyose 后台已抑制（游戏档）"
+  else
+    log warn "joyose 后台抑制未生效（可能无此包或权限受限）"
+  fi
+}
+joyose_restore() {
+  [ -f "$RUNDIR/joyose.suppressed" ] || return 0
+  cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
+  cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+  rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+  log set "joyose 后台已恢复"
+}
+
+# ---- HyperOS 增强联动：性能/游戏档开启 speed_mode / 关闭智能动态刷新率，切回自动还原 ----
+hyperos_link_apply() {
+  _hl_changed=0
+  if is_on "$(cfg_get SMART_FPS_OFF 1)"; then
+    setg system is_smart_fps 0 >/dev/null 2>&1 && _hl_changed=1
+  fi
+  if is_on "$(cfg_get DEV_MODE 0)" && is_on "$(cfg_get SPEED_MODE_LINK 0)"; then
+    setg system speed_mode 1 >/dev/null 2>&1 && _hl_changed=1
+    setg secure speed_mode_enable 1 >/dev/null 2>&1 && _hl_changed=1
+  fi
+  [ "$_hl_changed" = "1" ] && printf '1\n' > "$RUNDIR/hyperos_link.active" 2>/dev/null
+  return 0
+}
+hyperos_link_restore() {
+  [ -f "$RUNDIR/hyperos_link.active" ] || return 0
+  restore_setting_key system is_smart_fps
+  restore_setting_key system speed_mode
+  restore_setting_key secure speed_mode_enable
+  rm -f "$RUNDIR/hyperos_link.active" 2>/dev/null
+  return 0
+}
+
 perf_fence() {
-  # $1=full / refresh；两种模式均只维护显示策略，不触碰 CPU/PPM
+  # $1=full / refresh；$2=可选目标刷新率（0=强制不锁，60..165=指定锁帧，空/auto=继承全局配置）
   _pf_mode=${1:-full}
+  _pf_req=${2:-}
   module_disabled && return 0
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
-  # v2.1.0：围栏仅维护显示策略，不反写 CPU scaling_max_freq，也不清除 PPM。
-  # 旧围栏会覆盖 game_sustain 限频，并可能对抗 PowerKeeper/内核温控。
-  # CPU/PPM 统一由 tune.sh 管理：只收紧、不放宽，原厂温控始终优先。
-  # 3) 显示：重申刷新率（当前值不同才写；备份防污染：只备份 >60 的可信原值，
-  #    当前已被压到 <=60 时记 null，退出时删除交还系统默认，绝不把 60 写回去）
-  _pf_hz=$(num "$(cfg_get PERF_LOCK_HZ 120)")
-  if [ "$_pf_hz" -ge 60 ] && [ "$_pf_hz" -le 165 ]; then
-    # v2.0.16 瘦身+防抖：① 不再强制 min_refresh_rate（min=peak=120 锁死
-    # LTPO 变刷，游戏+小窗/状态栏混合帧率内容必抖）；② 哨兵检查：peak 与
-    # miui 两键都正确就跳过其余查询写入，围栏常态零 settings fork
-    _pf_s1=$(settings get system peak_refresh_rate 2>/dev/null | tr -d '\r'); _pf_s1=${_pf_s1%%.*}
-    _pf_s2=$(settings get secure miui_refresh_rate 2>/dev/null | tr -d '\r'); _pf_s2=${_pf_s2%%.*}
-    if [ "$_pf_s1" = "$_pf_hz" ] && [ "$_pf_s2" = "$_pf_hz" ] && [ -f "$GAME_FPS_STAMP" ]; then
-      _pf_settings_ok=1
-    else
-      _pf_settings_ok=0
-    fi
-    if [ "$_pf_settings_ok" != "1" ]; then
+  _pf_hz=0
+  _pf_use_sf=0
+  case "$_pf_req" in
+    0)
+      _pf_hz=0
+      _pf_use_sf=0
+      ;;
+    [0-9]*)
+      _pf_hz=$(num "$_pf_req")
+      [ "$_pf_hz" -ge 60 ] && [ "$_pf_hz" -le 165 ] && _pf_use_sf=1
+      ;;
+    *)
+      if is_on "$(cfg_get GAME_SF_LOCK 0)"; then
+        _pf_hz=$(num "$(cfg_get PERF_LOCK_HZ 0)")
+        [ "$_pf_hz" -ge 60 ] && [ "$_pf_hz" -le 165 ] && _pf_use_sf=1
+      fi
+      ;;
+  esac
+  # 未开启刷新率锁定（或该应用显式配置为不锁/跟随游戏）：立即释放已有 SF 锁与设置，交还游戏自由切帧
+  if [ "$_pf_use_sf" != "1" ] || [ "$_pf_hz" -lt 60 ] || [ "$_pf_hz" -gt 165 ]; then
+    perf_unfence
+    return 0
+  fi
+  _pf_s1=$(fast_settings get system peak_refresh_rate 2>/dev/null | tr -d '\r'); _pf_s1=${_pf_s1%%.*}
+  _pf_s2=$(fast_settings get secure miui_refresh_rate 2>/dev/null | tr -d '\r'); _pf_s2=${_pf_s2%%.*}
+  if [ "$_pf_s1" = "$_pf_hz" ] && [ "$_pf_s2" = "$_pf_hz" ] && [ -f "$GAME_FPS_STAMP" ]; then
+    _pf_settings_ok=1
+  else
+    _pf_settings_ok=0
+  fi
+  if [ "$_pf_settings_ok" != "1" ]; then
     for _pf_k in "system:peak_refresh_rate" "secure:user_refresh_rate" "secure:miui_refresh_rate"; do
       _pf_ns=${_pf_k%%:*}
       _pf_key=${_pf_k#*:}
-      _pf_cur=$(settings get "$_pf_ns" "$_pf_key" 2>/dev/null | tr -d '\r')
+      _pf_cur=$(fast_settings get "$_pf_ns" "$_pf_key" 2>/dev/null | tr -d '\r')
       _pf_curi=${_pf_cur%%.*}
       case "$_pf_curi" in ''|*[!0-9]*) _pf_curi=0 ;; esac
       if [ "$_pf_curi" != "$_pf_hz" ]; then
@@ -212,36 +329,53 @@ perf_fence() {
             printf '%s|%s\n' "$_pf_k" "$_pf_cur" >> "$SBAK" 2>/dev/null
           fi
         fi
-        settings put "$_pf_ns" "$_pf_key" "$_pf_hz" >/dev/null 2>&1
+        fast_settings put "$_pf_ns" "$_pf_key" "$_pf_hz" >/dev/null 2>&1
         log set "$_pf_key -> ${_pf_hz}Hz（重申）"
       fi
     done
-    # min_refresh_rate 交还系统（旧版强制过的值在此清掉，恢复 LTPO 变刷）
-    _pf_min=$(settings get system min_refresh_rate 2>/dev/null | tr -d '\r')
+    _pf_min=$(fast_settings get system min_refresh_rate 2>/dev/null | tr -d '\r')
     if [ -n "$_pf_min" ] && [ "$_pf_min" != "null" ]; then
-      settings delete system min_refresh_rate >/dev/null 2>&1
+      _pf_min_old=''
+      [ -f "$SBAK" ] && _pf_min_old=$(awk -F'|' -v p="system:min_refresh_rate" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
+      [ -z "$_pf_min_old" ] && printf 'system:min_refresh_rate|%s\n' "$_pf_min" >> "$SBAK" 2>/dev/null
+      fast_settings delete system min_refresh_rate >/dev/null 2>&1
     fi
+  fi
+  printf 'performance' > "$GAME_FPS_STAMP" 2>/dev/null
+  # SurfaceFlinger 1035 模式锁：记录 idx:hz，仅在未锁或目标 Hz 变化时动态探测并切换
+  _pf_locked=$(head -n 1 "$RUNDIR/sf.locked" 2>/dev/null | tr -d '\r\n')
+  _pf_locked_hz=''
+  case "$_pf_locked" in
+    *:*) _pf_locked_hz=${_pf_locked#*:} ;;
+  esac
+  if [ "$_pf_locked_hz" != "$_pf_hz" ]; then
+    _pf_idx=$(sf_find_mode_idx "$_pf_hz")
+    case "$_pf_idx" in ''|*[!0-9]*) _pf_idx='' ;; esac
+    if [ -n "$_pf_idx" ] && [ "$_pf_idx" -lt 16 ]; then
+      if service call SurfaceFlinger 1035 i32 "$_pf_idx" >/dev/null 2>&1; then
+        printf '%s:%s' "$_pf_idx" "$_pf_hz" > "$RUNDIR/sf.locked" 2>/dev/null
+        log set "SurfaceFlinger 模式锁 -> idx $_pf_idx (${_pf_hz}Hz)"
+      else
+        log warn "SurfaceFlinger 模式锁写入失败: idx $_pf_idx (${_pf_hz}Hz)"
+      fi
     fi
-    printf 'performance' > "$GAME_FPS_STAMP" 2>/dev/null
-    # 4) SurfaceFlinger 显示模式硬锁（GAME_SF_LOCK，默认开）：settings 键强制不了
-    #    实际显示模式，Joyose 按应用压模式时只有 SF 1035 能顶住（Scene 同原理）。
-    #    安全门：探测到目标 Hz 模式且索引 <16 才锁；探测失败只靠 settings，不乱锁。
-    if is_on "$(cfg_get GAME_SF_LOCK 1)"; then
-      # v2.0.16 瘦身：已锁定时整段跳过——旧版每 3 秒全量 dumpsys
-      # SurfaceFlinger 探测索引，抢合成器锁，拉状态栏/开小窗时必掉帧。
-      # SF 1035 锁一旦设上持续生效，只需每局游戏探测锁定一次。
-      _pf_locked=$(head -n 1 "$RUNDIR/sf.locked" 2>/dev/null | tr -d '\r\n')
-      case "$_pf_locked" in ''|*[!0-9]*)
-        _pf_idx=$(sf_find_mode_idx "$_pf_hz")
-        case "$_pf_idx" in ''|*[!0-9]*) _pf_idx='' ;; esac
-        if [ -n "$_pf_idx" ] && [ "$_pf_idx" -lt 16 ]; then
-          service call SurfaceFlinger 1035 i32 "$_pf_idx" >/dev/null 2>&1
-          printf '%s' "$_pf_idx" > "$RUNDIR/sf.locked" 2>/dev/null
-          log set "SurfaceFlinger 模式锁 -> idx $_pf_idx (${_pf_hz}Hz)"
-        fi
-        ;;
-      esac
-    fi
+  fi
+  return 0
+}
+
+# v2.2.2：HyperOS 联动与 Joyose 抑制只依赖档位，不依赖 SF 刷新率围栏，
+# 自动切档（ctl.sh apply <档位> nofence）也必须执行，退出性能档时统一还原
+apply_profile_link() {
+  p=$1
+  module_disabled && return 0
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
+  if [ "$p" = "performance" ] || [ "$p" = "game_sustain" ]; then
+    # SMART_FPS_OFF / SPEED_MODE_LINK 只依赖性能档，不依赖 SF 刷新率锁，必须独立下发
+    hyperos_link_apply
+    if is_on "$(cfg_get GAME_SUPPRESS_JOYOSE 0)"; then joyose_suppress; else joyose_restore; fi
+  else
+    hyperos_link_restore
+    joyose_restore
   fi
   return 0
 }
@@ -257,23 +391,86 @@ apply_game_120() {
   else
     perf_unfence
   fi
+  apply_profile_link "$p"
   return 0
 }
 
 do_settings() {
+  module_disabled && { printf '模块已停用（%s），跳过系统设置应用\n' "$(disable_reason_label)"; return 0; }
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || { printf 'framework 未就绪，跳过\n'; return 0; }
   a=$(cfg_get ANIM_SCALE 0)
   if [ "$a" != "0" ]; then
     for k in window_animation_scale transition_animation_scale animator_duration_scale; do
       setg global "$k" "$a"
     done
+    printf '1\n' > "$RUNDIR/anim_scale.applied" 2>/dev/null
+  elif [ -f "$RUNDIR/anim_scale.applied" ]; then
+    # 按 settings.bak 精确还原用户原缩放值，避免抹掉用户原有的 0.5x 等设置
+    for k in window_animation_scale transition_animation_scale animator_duration_scale; do
+      restore_setting_key global "$k"
+    done
+    rm -f "$RUNDIR/anim_scale.applied" 2>/dev/null
   fi
   if is_on "$(cfg_get SCAN_TWEAK 1)"; then
     for k in wifi_scan_always_enabled ble_scan_always_available; do
       [ "$(getg global "$k")" = "1" ] && setg global "$k" 0
     done
+    printf '1\n' > "$RUNDIR/scan_tweak.applied" 2>/dev/null
+  elif [ -f "$RUNDIR/scan_tweak.applied" ]; then
+    # 按 settings.bak 精确还原，绝不强行打开用户原本已关闭的扫描开关
+    for k in wifi_scan_always_enabled ble_scan_always_available; do
+      restore_setting_key global "$k"
+    done
+    rm -f "$RUNDIR/scan_tweak.applied" 2>/dev/null
   fi
-  printf '系统设置已应用（动画缩放 / 后台扫描）\n'
+  if is_on "$(cfg_get DEV_MODE 0)" && is_on "$(cfg_get DEV_ZRAM_ENABLE 0)"; then
+    _swp=$(num "$(cfg_get ZRAM_SWAPPINESS 60)")
+    [ "$_swp" -lt 10 ] && _swp=10
+    [ "$_swp" -gt 100 ] && _swp=100
+    _swp_node=/proc/sys/vm/swappiness
+    _swp_bak="$RUNDIR/zram.swappiness.bak"
+    if [ -r "$_swp_node" ] && [ -w "$_swp_node" ]; then
+      # v2.2.2：优先从 backup.tsv 取进入模块前的真实用户原始值，绝不把场景档改过的 100/80 当成用户原值
+      if [ ! -s "$_swp_bak" ]; then
+        _swp_orig=$(node_orig "$_swp_node" 2>/dev/null | tr -cd '0-9')
+        if [ -z "$_swp_orig" ]; then
+          _swp_orig=$(head -n 1 "$_swp_node" 2>/dev/null | tr -cd '0-9')
+        fi
+        [ -n "$_swp_orig" ] && printf '%s\n' "$_swp_orig" > "$_swp_bak" 2>/dev/null
+      fi
+      if [ -s "$_swp_bak" ] && w "$_swp_node" "$_swp" >/dev/null 2>&1; then
+        printf '1\n' > "$RUNDIR/zram.applied" 2>/dev/null
+      fi
+    fi
+  elif [ -f "$RUNDIR/zram.applied" ]; then
+    _swp_bak="$RUNDIR/zram.swappiness.bak"
+    _swp_orig=$(cat "$_swp_bak" 2>/dev/null | tr -d '\r\n')
+    case "$_swp_orig" in ''|*[!0-9]*) _swp_orig='' ;; esac
+    if [ -n "$_swp_orig" ] && [ -w /proc/sys/vm/swappiness ] && w /proc/sys/vm/swappiness "$_swp_orig" >/dev/null 2>&1; then
+      _swp_after=$(cat /proc/sys/vm/swappiness 2>/dev/null | tr -d '\r\n')
+      if [ "$_swp_after" = "$_swp_orig" ]; then
+        rm -f "$RUNDIR/zram.applied" "$_swp_bak" 2>/dev/null
+      fi
+    fi
+  fi
+  if is_on "$(cfg_get DEV_MODE 0)" && is_on "$(cfg_get KERNEL_TRACE_OFF 0)"; then
+    for _tr in /sys/kernel/tracing/tracing_on /sys/kernel/debug/tracing/tracing_on; do
+      if [ -w "$_tr" ]; then node_backup "$_tr" 2>/dev/null; w "$_tr" 0 >/dev/null 2>&1 || true; fi
+    done
+    if [ -w /proc/sys/kernel/printk ]; then
+      node_backup /proc/sys/kernel/printk 2>/dev/null
+      w /proc/sys/kernel/printk 1 >/dev/null 2>&1 || true
+    fi
+    setg global activity_starts_logging_enabled 0 >/dev/null 2>&1 || true
+    printf '1\n' > "$RUNDIR/ktrace.applied" 2>/dev/null
+  elif [ -f "$RUNDIR/ktrace.applied" ]; then
+    for _tr in /sys/kernel/tracing/tracing_on /sys/kernel/debug/tracing/tracing_on /proc/sys/kernel/printk; do
+      rw "$_tr" >/dev/null 2>&1 || true
+    done
+    restore_setting_key global activity_starts_logging_enabled >/dev/null 2>&1 || true
+    rm -f "$RUNDIR/ktrace.applied" 2>/dev/null
+  fi
+  printf '系统设置已应用（动画缩放 / 后台扫描 / 内存微调 / 降噪）\n' 
 }
 
 json_esc() {
@@ -282,8 +479,8 @@ json_esc() {
 
 # 实时遥测 JSON（供 WebUI 使用，不依赖中文正则解析）
 do_telemetry() {
-  enabled=1
-  module_disabled && enabled=0
+  enabled=true
+  module_disabled && enabled=false
   pid=$(daemon_running 2>/dev/null || printf '')
   lock=$(cfg_get PROFILE auto)
   prof=$(cur_profile)
@@ -299,22 +496,30 @@ do_telemetry() {
   if [ -r /data/system/smartgov_fg ]; then
     IFS= read -r _fl < /data/system/smartgov_fg 2>/dev/null || _fl=''
     _fp=${_fl%%|*}
-    case "$_fp" in ''|*[!A-Za-z0-9._]*) ;; *) fg=$_fp ;; esac
+    _ft=${_fl##*|}
+    case "$_fp" in ''|*[!A-Za-z0-9._]*) _fp='' ;; esac
+    case "$_ft" in ''|*[!0-9]*) _ft=0 ;; esac
+    _now_s=$(date +%s 2>/dev/null); case "$_now_s" in ''|*[!0-9]*) _now_s=0 ;; esac
+    _up_s=$(cut -d. -f1 /proc/uptime 2>/dev/null); case "$_up_s" in ''|*[!0-9]*) _up_s=0 ;; esac
+    if [ -n "$_fp" ] && [ "$_ft" -gt 0 ] && [ $((_ft / 1000)) -ge $((_now_s - _up_s)) ] && [ $((_now_s - _ft / 1000)) -le 180 ]; then
+      fg=$_fp
+    fi
   fi
   [ -z "$fg" ] && fg=$(field foreground)
   if { [ -z "$fg" ] || [ "$fg" = "none" ]; } && [ "$scr" = "on" ]; then
-    _live_fg=$(dmps window displays \
-      | grep -E 'mFocusedApp|mCurrentFocus' \
-      | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
-      | head -n 1 | cut -d/ -f1)
-    if [ -z "$_live_fg" ]; then
-      _live_fg=$(dmps activity top \
-        | grep -E 'ACTIVITY ' \
-        | tail -n 1 \
+    _fg_now=$(date +%s 2>/dev/null); case "$_fg_now" in ''|*[!0-9]*) _fg_now=0 ;; esac
+    _fg_last=$(num "$(head -n 1 "$RUNDIR/fg_probe.ts" 2>/dev/null)")
+    if [ $((_fg_now - _fg_last)) -ge 20 ]; then
+      printf '%s\n' "$_fg_now" > "$RUNDIR/fg_probe.ts" 2>/dev/null
+      _live_fg=$(dmps window displays \
+        | grep -E 'mFocusedApp|mCurrentFocus' \
         | grep -oE '[A-Za-z][A-Za-z0-9._]*/[A-Za-z0-9._]+' \
         | head -n 1 | cut -d/ -f1)
+      [ -n "$_live_fg" ] && { fg=$_live_fg; printf '%s\n' "$_live_fg" > "$RUNDIR/fg_probe.val" 2>/dev/null; }
+    elif [ -r "$RUNDIR/fg_probe.val" ]; then
+      _live_fg=$(head -n 1 "$RUNDIR/fg_probe.val" 2>/dev/null | tr -d '\r')
+      [ -n "$_live_fg" ] && fg=$_live_fg
     fi
-    [ -n "$_live_fg" ] && fg=$_live_fg
   fi
   [ -z "$fg" ] && fg=none
   fgsrc=$(field fgsrc); [ -z "$fgsrc" ] && fgsrc=poll
@@ -343,9 +548,15 @@ do_telemetry() {
     gc=$(grep -m1 'GPU.*OPP' /proc/gpufreqv2/gpufreq_status 2>/dev/null | grep -oE 'Freq:[[:space:]]*[0-9]+' | grep -oE '[0-9]+')
     [ -n "$gc" ] && gpu_cur=$((gc / 1000))
   fi
-  # v2.0.14：动态参考频率（失败退回 1300，避免遥测百分比失真）
+  # v2.2.0：动态参考频率（带缓存，避免每 2s 轮询反复派生 gpu.sh 子进程）
   gpu_ref=0
-  [ -f "$GPUSH" ] && gpu_ref=$(num "$(sh "$GPUSH" ref 2>/dev/null | head -n 1)")
+  if [ -r "$RUNDIR/gpu_ref.cache" ]; then
+    gpu_ref=$(num "$(head -n 1 "$RUNDIR/gpu_ref.cache" 2>/dev/null)")
+  fi
+  if [ "$gpu_ref" -le 0 ] && [ -f "$GPUSH" ]; then
+    gpu_ref=$(num "$(sh "$GPUSH" ref 2>/dev/null | head -n 1)")
+    [ "$gpu_ref" -gt 0 ] && printf '%s\n' "$gpu_ref" > "$RUNDIR/gpu_ref.cache" 2>/dev/null
+  fi
   [ "$gpu_ref" -le 0 ] && gpu_ref=1300
   if [ "$gpu_cur" -eq 0 ]; then
     for gd in /sys/class/devfreq/*; do
@@ -382,11 +593,22 @@ do_telemetry() {
   nodes_json="${nodes_json}\"a720_floor\":\"$(json_esc "$(_node_st a720_floor)")\""
   nodes_json="${nodes_json}}"
 
+  _dis_reason=$(module_disable_reason)
+  _b_stage=$(read1 "$RUNDIR/boot.stage" 2>/dev/null) || _b_stage=unknown
+  _b_cnt=$(num "$(read1 "$RUNDIR/boot_count" 2>/dev/null)")
+  _app_ok=0
+  if [ "$enabled" = "true" ] && [ -s "$RUNDIR/last_apply.ok" ]; then
+    _app_ok=1
+  fi
   printf '{'
   _mv=$(sed -n 's/^version=v\{0,1\}//p' "$K70U_ROOT/module.prop" 2>/dev/null | head -n 1)
-  [ -z "$_mv" ] && _mv=2.1.6
+  [ -z "$_mv" ] && _mv=2.2.2
   printf '"version":"%s",' "$_mv"
   printf '"enabled":%s,' "$enabled"
+  printf '"disable_reason":"%s",' "$(json_esc "$_dis_reason")"
+  printf '"boot_stage":"%s",' "$(json_esc "$_b_stage")"
+  printf '"boot_count":%s,' "$_b_cnt"
+  printf '"applied_ok":%s,' "$_app_ok"
   printf '"profile":"%s",' "$(json_esc "$prof")"
   printf '"locked":"%s",' "$(json_esc "$lock")"
   printf '"daemon_pid":"%s",' "$(json_esc "$pid")"
@@ -402,21 +624,87 @@ do_telemetry() {
   printf '"night":%s,' "$(num "$night")"
   printf '"game_hold":%s,' "$hold"
   printf '"reason":"%s",' "$(json_esc "$(field reason)")"
-  printf '"smartgov_thermal_state":"%s",' "$(json_esc "$(field smartgov_thermal_state)")"
+  _st_raw=$(field smartgov_thermal_state)
+  _rsn=$(field reason)
+  _th_stage=normal
+  case "$_st_raw" in
+    protection) _th_stage=protect ;;
+    game_sustain) _th_stage=warn ;;
+    *)
+      _gd=$(num "$(cfg_get THERMAL_GUARD_C 78)")
+      if [ "$_gd" -gt 0 ] && [ "$t_cpu" -ge "$_gd" ]; then _th_stage=protect
+      elif [ "$t_batt" -ge 43 ]; then _th_stage=warn
+      fi
+      ;;
+  esac
+  _gm_stage=idle
+  if [ "$hold" -gt 0 ] || [ "$prof" = "performance" ] || [ "$prof" = "game_sustain" ]; then
+    if [ "$_st_raw" = "protection" ]; then _gm_stage=protect
+    elif [ "$prof" = "game_sustain" ] || [ "$_st_raw" = "game_sustain" ]; then _gm_stage=steady
+    else _gm_stage=normal
+    fi
+  fi
+  _sys_th=active
+  _oem_thr=0
+  for _cp in /sys/devices/system/cpu/cpufreq/policy[0-9]*; do
+    [ -d "$_cp" ] || continue
+    IFS= read -r _sf < "$_cp/scaling_max_freq" 2>/dev/null || _sf=0; _sf=${_sf%%$'\r'*}
+    IFS= read -r _mf < "$_cp/cpuinfo_max_freq" 2>/dev/null || _mf=0; _mf=${_mf%%$'\r'*}
+    _cm=$(mine_get "cpu.${_cp##*/}" 2>/dev/null || printf '')
+    case "$_sf" in ''|*[!0-9]*) _sf=0 ;; esac
+    case "$_mf" in ''|*[!0-9]*) _mf=0 ;; esac
+    if [ "$_sf" -gt 0 ] && [ "$_mf" -gt 0 ]; then
+      if [ -n "$_cm" ]; then
+        [ "$_sf" -lt "$_cm" ] && _oem_thr=1
+      elif [ "$_sf" -lt $((_mf * 95 / 100)) ]; then
+        _oem_thr=1
+      fi
+    fi
+  done
+  [ "$_oem_thr" = "1" ] && _sys_th=throttling
+  printf '"smartgov_thermal_state":"%s",' "$(json_esc "$_st_raw")"
+  printf '"thermal_stage":"%s",' "$_th_stage"
+  printf '"game_stage":"%s",' "$_gm_stage"
+  printf '"sys_thermal":"%s",' "$_sys_th"
   printf '"gpu_brief":"%s",' "$(json_esc "$gpu_b")"
   printf '"gpu_cur":%s,' "$gpu_cur"
   printf '"gpu_ref":%s,' "$gpu_ref"
   printf '"gpu_lock":%s,' "$gpu_max_lock"
   printf '"backup_count":%s,' "$(num "$bak_n")"
   printf '"nodes":%s,' "$nodes_json"
+  _ram_tot=0; _ram_avail=0; _sw_tot=0; _sw_free=0; _swappiness=60
+  if [ -r /proc/meminfo ]; then
+    while IFS=': ' read -r _mk _mv _mu; do
+      case "$_mv" in ''|*[!0-9]*) continue ;; esac
+      case "$_mk" in
+        MemTotal) _ram_tot=$(( _mv / 1024 )) ;;
+        MemAvailable) _ram_avail=$(( _mv / 1024 )) ;;
+        SwapTotal) _sw_tot=$(( _mv / 1024 )) ;;
+        SwapFree) _sw_free=$(( _mv / 1024 )) ;;
+      esac
+    done < /proc/meminfo
+  fi
+  _ram_used=$(( _ram_tot - _ram_avail )); [ "$_ram_used" -lt 0 ] && _ram_used=0
+  _sw_used=$(( _sw_tot - _sw_free )); [ "$_sw_used" -lt 0 ] && _sw_used=0
+  if [ -r /proc/sys/vm/swappiness ]; then
+    IFS= read -r _swappiness < /proc/sys/vm/swappiness 2>/dev/null || _swappiness=60
+    case "$_swappiness" in ''|*[!0-9]*) _swappiness=60 ;; esac
+  fi
+  _fc_act=0; [ -f "$RUNDIR/fast_chg.active" ] && _fc_act=1
+  printf '"ram_total_mb":%s,"ram_used_mb":%s,"swap_total_mb":%s,"swap_used_mb":%s,"swappiness":%s,"fast_chg_active":%s,' "$_ram_tot" "$_ram_used" "$_sw_tot" "$_sw_used" "$_swappiness" "$_fc_act"
   printf '"clusters":%s' "$clusters_json"
   printf '}\n'
 }
 
 do_status() {
   dev="$(getprop ro.product.model 2>/dev/null) / $(getprop ro.product.device 2>/dev/null) / $(getprop ro.board.platform 2>/dev/null)"
-  enabled=启用
-  module_disabled && enabled=停用
+  if module_disabled; then
+    enabled="停用（$(disable_reason_label)）"
+  else
+    enabled=启用
+  fi
+  _st_stage=$(read1 "$RUNDIR/boot.stage" 2>/dev/null) || _st_stage=unknown
+  _st_bcnt=$(num "$(read1 "$RUNDIR/boot_count" 2>/dev/null)")
   pid=$(daemon_running) || pid='未运行'
   n=0
   [ -f "$BAK" ] && n=$(wc -l < "$BAK" 2>/dev/null)
@@ -427,11 +715,12 @@ do_status() {
   esac
   printf '==========================================\n'
   _mv=$(sed -n 's/^version=v\{0,1\}//p' "$K70U_ROOT/module.prop" 2>/dev/null | head -n 1)
-  [ -z "$_mv" ] && _mv=2.1.6
+  [ -z "$_mv" ] && _mv=2.2.2
   printf ' K70U 智能省电流畅调度  v%s\n' "$_mv"
   printf '==========================================\n'
   printf ' 机型      : %s\n' "$dev"
   printf ' 模块状态  : %s\n' "$enabled"
+  printf ' 启动阶段  : %s（启动失败计数: %s）\n' "$_st_stage" "$_st_bcnt"
   printf ' 当前档位  : %s\n' "$(cur_profile)"
   printf ' 配置档位  : %s\n' "$locknote"
   printf ' 场景守护  : %s\n' "$pid"
@@ -520,6 +809,89 @@ do_doctor() {
   printf 'peak_refresh_rate = %s\n' "$(getg system peak_refresh_rate)"
   printf 'min_refresh_rate  = %s\n' "$(getg system min_refresh_rate)"
   printf 'POWER_PERFORMANCE_MODE_OPEN = %s\n' "$(getg system POWER_PERFORMANCE_MODE_OPEN)"
+
+  printf '\n--- 关键节点权限检查（存在/可读/可写）---\n'
+  for _np in \
+    /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq \
+    /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq \
+    /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq \
+    /dev/cpuctl/top-app/cpu.uclamp.min \
+    /dev/cpuset/system-background/cpus \
+    /proc/ppm/policy/hard_userlimit_max_cpu_freq \
+    /sys/module/mtk_fpsgo/parameters/gcc_enable \
+    /sys/kernel/ged/hal/dvfs_margin_value \
+    "$CFG"; do
+    if [ ! -e "$_np" ]; then
+      printf '[MISS] %s\n' "$_np"
+    elif [ -r "$_np" ] && [ -w "$_np" ]; then
+      printf '[INFO exists+r+w; 未验证实际生效] %s\n' "$_np"
+    elif [ -r "$_np" ]; then
+      printf '[RO r--] %s\n' "$_np"
+    else
+      printf '[DENY ---] %s\n' "$_np"
+    fi
+  done
+
+  printf '\n--- 期望 vs 实际状态回读一致性 ---\n'
+  _exp_prof=$(cfg_get PROFILE auto)
+  _act_prof=$(cur_profile)
+  _dpid=$(daemon_running 2>/dev/null)
+  if [ "$_exp_prof" = "auto" ]; then
+    if [ -n "$_dpid" ]; then
+      printf '档位策略: 配置=auto  当前=%s  守护=PID %s  [OK]\n' "$_act_prof" "$_dpid"
+    else
+      printf '档位策略: 配置=auto  当前=%s  守护=未运行  [WARN 需重载或启用模块]\n' "$_act_prof"
+    fi
+  elif [ "$_exp_prof" = "$_act_prof" ]; then
+    printf '档位策略: 配置=%s  当前=%s  [OK]\n' "$_exp_prof" "$_act_prof"
+  else
+    printf '档位策略: 配置=%s  当前=%s  [WARN 状态漂移]\n' "$_exp_prof" "$_act_prof"
+  fi
+  _exp_cs=$(cfg_get CPUSET_SYSBG 0-6)
+  _act_cs=$(head -n 1 /dev/cpuset/system-background/cpus 2>/dev/null | tr -d ' \r')
+  if [ -z "$_act_cs" ]; then
+    printf 'cpuset sysbg: 配置=%s  实际=n/a  [INFO]\n' "$_exp_cs"
+  elif [ "$_exp_cs" = "$_act_cs" ]; then
+    printf 'cpuset sysbg: 配置=%s  实际=%s  [OK]\n' "$_exp_cs" "$_act_cs"
+  else
+    printf 'cpuset sysbg: 配置=%s  实际=%s  [WARN 不一致]\n' "$_exp_cs" "$_act_cs"
+  fi
+  _exp_sf=$(cfg_get GAME_SF_LOCK 0)
+  _exp_hz=$(cfg_get PERF_LOCK_HZ 0)
+  _sf_stamp=$( [ -f "$RUNDIR/sf.locked" ] && printf '已激活' || printf '未锁定' )
+  printf 'SF 刷率围栏: 配置=%s(%sHz)  围栏状态=%s\n' "$_exp_sf" "$_exp_hz" "$_sf_stamp"
+  _exp_gpu=$(cfg_get GPU_CTRL 1)
+  _act_gpu=$( [ -f "$RUNDIR/gpu.state" ] && cat "$RUNDIR/gpu.state" 2>/dev/null | tr '\n' ' ' || printf 'auto' )
+  printf 'GPU 控制: 配置=%s  状态=%s\n' "$_exp_gpu" "$_act_gpu"
+
+  printf '\n--- 配置事务残留检查 ---\n'
+  _tx_left=0
+  for _txf in "$CFG".tx.bak.*; do
+    [ -f "$_txf" ] || continue
+    printf '[WARN] 发现事务备份：%s（请先检查配置与日志，不要直接删除）\n' "$_txf"
+    _tx_left=$((_tx_left + 1))
+  done
+  [ "$_tx_left" -eq 0 ] && printf '[OK] 未发现遗留事务备份\n'
+
+  printf '\n--- 潜在冲突调度/温控模块扫描 ---\n'
+  _conf_cnt=0
+  for _mdir in /data/adb/modules/*; do
+    [ -d "$_mdir" ] || continue
+    _mid=${_mdir##*/}
+    [ "$_mid" = "k70u_smartgov" ] && continue
+    [ -f "$_mdir/disable" ] && continue
+    [ -f "$_mdir/remove" ] && continue
+    _mprop="$_mdir/module.prop"
+    [ -f "$_mprop" ] || continue
+    _mname=$(grep -m1 '^name=' "$_mprop" 2>/dev/null | cut -d= -f2-)
+    _mdesc=$(grep -m1 '^description=' "$_mprop" 2>/dev/null | cut -d= -f2-)
+    if printf '%s %s %s' "$_mid" "$_mname" "$_mdesc" | grep -qiE 'uperf|fas[-_]?rs|scene|yc[-_]?sched|thermal|joyose|feason|sched|governor|fpsgo|copper|asopt|dimensity|mtk.*tweak|cpu.*boost'; then
+      printf '[WARN 冲突风险] %s (%s)\n' "$_mid" "${_mname:-未知名称}"
+      _conf_cnt=$((_conf_cnt + 1))
+    fi
+  done
+  [ "$_conf_cnt" -eq 0 ] && printf '未发现启用中的冲突调度/温控模块 [OK]\n'
+
   printf '\n===== 自检结束 =====\n'
 }
 
@@ -529,23 +901,30 @@ do_apps() {
   mode=$4
   case "$sub" in
     list)
-      [ -f "$APPCFG" ] && grep -vE '^[[:space:]]*(#|$)' "$APPCFG" 2>/dev/null
+      [ -f "$APPCFG" ] && grep -vE '^[[:space:]]*(#|$)' "$APPCFG" 2>/dev/null || true
       ;;
     pkgs)
       pm list packages -3 2>/dev/null | sed 's/^package://' | sort
       ;;
     set)
-      [ -z "$pkg" ] && { printf '用法: ctl.sh apps set <pkg> <performance|balanced|powersave>\n'; return 1; }
+      hz=$5
+      [ -z "$pkg" ] && { printf '用法: ctl.sh apps set <pkg> <performance|balanced|powersave> [auto|0|60|90|120|144]\n'; return 1; }
       printf '%s' "$pkg" | grep -qE '^[A-Za-z0-9._-]+$' || { printf '无效包名: %s\n' "$pkg"; return 1; }
       case "$mode" in
         performance|balanced|powersave) ;;
         *) printf '无效档位: %s\n' "$mode"; return 1 ;;
       esac
+      val="$mode"
+      case "$hz" in
+        ''|auto) ;;
+        0|60|90|120|144) val="${mode}:${hz}" ;;
+        *) printf '无效刷新率: %s（可选 auto/0/60/90/120/144）\n' "$hz"; return 1 ;;
+      esac
       [ -f "$APPCFG" ] || printf '# K70U SmartGov 分应用档位\n' > "$APPCFG"
       awk -F'=' -v p="$pkg" '$1!=p {print}' "$APPCFG" > "$APPCFG.tmp" 2>/dev/null && mv -f "$APPCFG.tmp" "$APPCFG"
-      printf '%s=%s\n' "$pkg" "$mode" >> "$APPCFG"
+      printf '%s=%s\n' "$pkg" "$val" >> "$APPCFG"
       chmod 0644 "$APPCFG" 2>/dev/null
-      printf '%s=%s 已保存\n' "$pkg" "$mode"
+      printf '%s=%s 已保存\n' "$pkg" "$val"
       ;;
     del)
       [ -z "$pkg" ] && return 1
@@ -564,7 +943,11 @@ case "$CMD" in
 
   gpu)
     shift
-    [ -f "$GPUSH" ] || { printf 'gpu.sh 不存在\n'; exit 0; }
+    [ -f "$GPUSH" ] || { printf 'gpu.sh 不存在\n'; exit 1; }
+    case "${1:-status}" in
+      status|ref) ;;
+      *) require_root ;;
+    esac
     if [ $# -eq 0 ]; then sh "$GPUSH" status; else sh "$GPUSH" "$@"; fi
     ;;
 
@@ -573,41 +956,90 @@ case "$CMD" in
     ;;
 
   apply)
-    module_disabled && { printf '模块已停用\n'; exit 0; }
+    require_root
+    module_disabled && { printf '模块已停用（%s），请先执行 ctl.sh enable 恢复\n' "$(disable_reason_label)"; exit 1; }
     case "$ARG" in
       auto|boot|'') p=balanced ;;
       *) p=$ARG ;;
     esac
-    sh "$TUNE" "$p"
-    apply_game_120 "$p"
-    apply_refresh "$p"
+    sh "$TUNE" "$p" || {
+      _rc=$?
+      printf '档位应用失败（调参脚本退出码 %s），未报告成功\n' "$_rc" >&2
+      exit "$_rc"
+    }
+    if [ "$3" != "nofence" ]; then
+      apply_game_120 "$p" || { printf '游戏刷新率策略应用失败\n' >&2; exit 1; }
+    else
+      # nofence 只跳过 SF 刷新率围栏，HyperOS 联动 / Joyose 抑制仍按档位生效
+      apply_profile_link "$p" || { printf '性能联动策略应用失败\n' >&2; exit 1; }
+    fi
+    apply_refresh "$p" || { printf '刷新率策略应用失败\n' >&2; exit 1; }
     ;;
 
   refresh)
-    sh "$TUNE" "$(cur_profile)" >/dev/null 2>&1
+    require_root
+    module_disabled && { printf '模块已停用（%s），请先执行 ctl.sh enable 恢复\n' "$(disable_reason_label)"; exit 1; }
+    sh "$TUNE" "$(cur_profile)" >/dev/null 2>&1 || {
+      _rc=$?
+      printf '重新应用失败（退出码 %s）\n' "$_rc" >&2
+      exit "$_rc"
+    }
     printf '已重新应用当前档位\n'
     ;;
 
+  display)
+    require_root
+    module_disabled && { printf '模块已停用（%s），请先执行 ctl.sh enable 恢复\n' "$(disable_reason_label)"; exit 1; }
+    _disp_p=$(cur_profile)
+    case "$_disp_p" in balanced|powersave|performance) ;; *) _disp_p=balanced ;; esac
+    apply_profile_link "$_disp_p" || { printf '性能联动策略应用失败\n' >&2; exit 1; }
+    apply_refresh "$_disp_p" || { printf '刷新率策略应用失败\n' >&2; exit 1; }
+    ;;
+
   fence)
-    # 性能档围栏：守护每周期调用，顶回 PowerKeeper 压频 + 重申显示刷新率
-    # ctl.sh fence refresh = 只保刷新率（粘滞期游戏不在前台时守护传此模式）
-    perf_fence "$ARG"
+    require_root
+    # ctl.sh fence [full|refresh] [hz]
+    perf_fence "$ARG" "$3"
+    ;;
+  unfence)
+    require_root
+    perf_unfence
+    hyperos_link_restore
+    joyose_restore
+    printf '已解除游戏刷新率锁定\n'
     ;;
 
   settings)
+    require_root
     do_settings
     ;;
 
   auto|balanced|powersave|performance)
-    cfg_set PROFILE "$CMD"
-    sh "$TUNE" "$CMD"
-    apply_game_120 "$CMD"
-    apply_refresh "$CMD"
+    require_root
+    module_disabled && { printf '模块已停用（%s），请先执行 ctl.sh enable 恢复\n' "$(disable_reason_label)"; exit 1; }
+    _old_profile=$(cfg_get PROFILE auto)
+    cfg_set PROFILE "$CMD" || { printf '档位配置写入失败\n' >&2; exit 1; }
+    _apply_prof=$CMD
+    [ "$_apply_prof" = "auto" ] && _apply_prof=balanced
+    _apply_out=$(sh "$TUNE" "$_apply_prof" 2>&1)
+    _apply_rc=$?
+    [ -n "$_apply_out" ] && printf '%s\n' "$_apply_out"
+    if [ "$_apply_rc" -ne 0 ]; then
+      cfg_set PROFILE "$_old_profile" >/dev/null 2>&1
+      printf '档位应用失败，已尝试恢复原配置 %s\n' "$_old_profile" >&2
+      exit "$_apply_rc"
+    fi
+    apply_game_120 "$_apply_prof" || { cfg_set PROFILE "$_old_profile" >/dev/null 2>&1; printf '游戏刷新率策略应用失败\n' >&2; exit 1; }
+    apply_refresh "$_apply_prof" || { cfg_set PROFILE "$_old_profile" >/dev/null 2>&1; printf '刷新率策略应用失败\n' >&2; exit 1; }
     printf '配置档位已锁定为: %s\n' "$CMD"
-    [ "$CMD" != "auto" ] && printf '注意: 锁定档位后「前台游戏/分应用自动切档」不再生效，需要自动请切回 auto\n'
+    if [ "$CMD" != "auto" ]; then
+      printf '注意: 锁定档位后「前台游戏/分应用自动切档」不再生效，需要自动请切回 auto\n'
+    fi
     ;;
 
   cycle)
+    require_root
+    module_disabled && { printf '模块已停用（%s），请先执行 ctl.sh enable 恢复\n' "$(disable_reason_label)"; exit 1; }
     p=$(cfg_get PROFILE auto)
     case "$p" in
       auto)        nxt=powersave ;;
@@ -616,16 +1048,26 @@ case "$CMD" in
       performance) nxt=auto ;;
       *)           nxt=auto ;;
     esac
-    cfg_set PROFILE "$nxt"
+    _old_profile=$p
+    cfg_set PROFILE "$nxt" || { printf '档位配置写入失败，未切换\n' >&2; exit 1; }
+    _apply_profile=$nxt
+    [ "$_apply_profile" = "auto" ] && _apply_profile=balanced
+    if sh "$TUNE" "$_apply_profile"; then
+      :
+    else
+      _rc=$?
+      cfg_set PROFILE "$_old_profile" >/dev/null 2>&1
+      printf '切档失败，已尝试恢复原配置档位 %s\n' "$_old_profile" >&2
+      exit "$_rc"
+    fi
+    if ! apply_game_120 "$_apply_profile" || ! apply_refresh "$_apply_profile"; then
+      cfg_set PROFILE "$_old_profile" >/dev/null 2>&1
+      printf '切档的显示策略应用失败，已尝试恢复原配置档位 %s\n' "$_old_profile" >&2
+      exit 1
+    fi
     if [ "$nxt" = "auto" ]; then
-      sh "$TUNE" balanced
-      apply_game_120 balanced
-      apply_refresh balanced
       printf '已切回: auto（场景自动，守护进程会按需调档）\n'
     else
-      sh "$TUNE" "$nxt"
-      apply_game_120 "$nxt"
-      apply_refresh "$nxt"
       printf '已切换档位: %s\n' "$nxt"
     fi
     printf '说明: auto -> powersave -> balanced -> performance -> auto\n'
@@ -633,12 +1075,14 @@ case "$CMD" in
     ;;
 
   set)
+    require_root
     key=$ARG
     val=$3
     if [ -z "$key" ] || [ -z "$val" ]; then
       printf '用法: ctl.sh set KEY VALUE\n'
     else
       if cfg_set "$key" "$val"; then
+        case "$key" in ANIM_SCALE|SCAN_TWEAK|DEV_MODE|DEV_ZRAM_ENABLE|ZRAM_SWAPPINESS|KERNEL_TRACE_OFF) do_settings >/dev/null 2>&1 ;; esac
         printf 'OK %s=%s\n' "$key" "$val"
       else
         printf 'ERROR 配置写入失败: %s\n' "$key" >&2
@@ -647,13 +1091,59 @@ case "$CMD" in
     fi
     ;;
 
+  setbatch)
+    require_root
+    shift
+    if [ $# -eq 0 ]; then
+      printf '用法: ctl.sh setbatch KEY1=VAL1 [KEY2=VAL2 ...]\n' >&2
+      exit 1
+    fi
+    if cfg_set_batch "$@"; then
+      case " $* " in *" ANIM_SCALE="*|*" SCAN_TWEAK="*|*" DEV_MODE="*|*" DEV_ZRAM_ENABLE="*|*" ZRAM_SWAPPINESS="*|*" KERNEL_TRACE_OFF="*) do_settings >/dev/null 2>&1 ;; esac
+      printf 'COMMIT_OK %d\n' "$#"
+    else
+      printf 'ROLLBACK_ERR 批量配置事务失败；请检查日志确认回滚状态，失败时备份会保留\n' >&2
+      exit 1
+    fi
+    ;;
+
+  setbatch_reload)
+    require_root
+    shift
+    if [ $# -eq 0 ]; then
+      printf '用法: ctl.sh setbatch_reload KEY1=VAL1 [KEY2=VAL2 ...]\n' >&2
+      exit 1
+    fi
+    if cfg_set_batch "$@"; then
+      case " $* " in *" GAME_SF_LOCK=0 "*) ( perf_unfence ) </dev/null >/dev/null 2>&1 & ;; esac
+      case " $* " in *" ANIM_SCALE="*|*" SCAN_TWEAK="*|*" DEV_MODE="*|*" DEV_ZRAM_ENABLE="*|*" ZRAM_SWAPPINESS="*|*" KERNEL_TRACE_OFF="*) ( do_settings ) </dev/null >/dev/null 2>&1 & ;; esac
+      if module_disabled; then
+        printf 'COMMIT_OK %d（模块当前已停用，配置已保存未启动守护）\n' "$#"
+      else
+        rm -f "$RUNDIR/boot.applied_id" 2>/dev/null
+        daemon_stop || true
+        if daemon_start; then
+          printf 'COMMIT_OK %d\n' "$#"
+        else
+          printf 'ERROR 配置已写入但场景守护启动失败\n' >&2
+          exit 1
+        fi
+      fi
+    else
+      printf 'ROLLBACK_ERR 批量配置事务失败；请检查日志确认回滚状态，失败时备份会保留\n' >&2
+      exit 1
+    fi
+    ;;
+
   config)
     cat "$CFG" 2>/dev/null
     ;;
 
   reload)
+    require_root
+    module_disabled && { printf '模块已停用（%s），请先执行 ctl.sh enable 恢复\n' "$(disable_reason_label)"; exit 1; }
+    rm -f "$RUNDIR/boot.applied_id" 2>/dev/null
     daemon_stop || exit 1
-    sleep 1
     if daemon_start; then
       printf 'OK 配置已重载，场景守护已重启\n'
     else
@@ -663,44 +1153,102 @@ case "$CMD" in
     ;;
 
   daemon-start)
-    daemon_start
-    printf '守护进程: %s\n' "$(daemon_running || printf '未启动')"
+    require_root
+    if module_disabled; then
+      printf '模块已停用（%s），未启动守护\n' "$(disable_reason_label)"
+      exit 1
+    fi
+    if daemon_start; then
+      printf '守护进程: %s\n' "$(daemon_running || printf '未启动')"
+    else
+      printf 'ERROR 场景守护启动失败\n' >&2
+      exit 1
+    fi
     ;;
 
   daemon-stop)
+    require_root
     daemon_stop
     printf '守护进程已停止\n'
     ;;
 
   daemon-restart)
+    require_root
+    module_disabled && { printf '模块已停用（%s），未启动守护\n' "$(disable_reason_label)"; exit 1; }
     daemon_stop
     sleep 1
-    daemon_start
-    printf '守护进程已重启\n'
+    if daemon_start; then
+      printf '守护进程已重启\n'
+    else
+      printf 'ERROR 场景守护重启失败\n' >&2
+      exit 1
+    fi
     ;;
 
   restore)
+    require_root
     daemon_stop
-    restore_all
-    rm -f "$REFRESH_STAMP" "$RUNDIR/gpu.state" 2>/dev/null
-    printf '已还原全部内核节点与系统设置\n'
+    joyose_restore
+    if restore_all; then
+      rm -f "$REFRESH_STAMP" "$RUNDIR/gpu.state" 2>/dev/null
+      printf '已还原全部可确认归属的内核节点与系统设置\n'
+    else
+      printf 'ERROR 部分参数未能安全还原；已保留恢复记录，请查看 module.log\n' >&2
+      exit 1
+    fi
     ;;
 
   disable)
+    require_root
     daemon_stop
-    restore_all
-    rm -f "$REFRESH_STAMP" "$RUNDIR/gpu.state" 2>/dev/null
-    touch "$RUNDIR/disabled" 2>/dev/null
-    printf '模块已停用并还原（不会自动写回；用 enable 恢复）\n'
+    joyose_restore
+    _dis_ts=$(date '+%m-%d %H:%M:%S' 2>/dev/null || echo 'unknown')
+    if restore_all; then
+      rm -f "$REFRESH_STAMP" "$RUNDIR/gpu.state" 2>/dev/null
+      {
+        printf 'reason=user\n'
+        printf 'disabled_at=%s\n' "$_dis_ts"
+      } > "$RUNDIR/user.disabled" 2>/dev/null
+      touch "$RUNDIR/disabled" 2>/dev/null
+      printf '模块已停用并还原（持久化生效，重启保持停用；用 ctl.sh enable 恢复）\n'
+    else
+      # 即使恢复未完成也停止继续调度；保留备份与归属记录，供排查/重试。
+      {
+        printf 'reason=user\n'
+        printf 'disabled_at=%s\n' "$_dis_ts"
+      } > "$RUNDIR/user.disabled" 2>/dev/null
+      touch "$RUNDIR/disabled" 2>/dev/null
+      printf '模块已停止调度，但部分参数未能安全还原；恢复记录已保留\n' >&2
+      exit 1
+    fi
     ;;
 
   enable)
-    rm -f "$RUNDIR/disabled" "$K70U_ROOT/disable" "$REFRESH_STAMP" 2>/dev/null
-    sh "$TUNE" balanced >/dev/null 2>&1
-    apply_game_120 balanced
-    apply_refresh balanced
-    daemon_start
-    printf '模块已启用\n'
+    require_root
+    _prev_reason=$(module_disable_reason)
+    rm -f "$RUNDIR/user.disabled" "$RUNDIR/guard.disabled" "$RUNDIR/disabled"           "$K70U_ROOT/disable" "$REFRESH_STAMP" "$RUNDIR/boot.applied_id" 2>/dev/null
+    printf '0\n' > "$RUNDIR/boot_count" 2>/dev/null
+    cleanup_stale_locks
+    _en_prof=$(cfg_get PROFILE auto)
+    case "$_en_prof" in
+      balanced|powersave|performance) ;;
+      *) _en_prof=balanced ;;
+    esac
+    if ! sh "$TUNE" "$_en_prof" >/dev/null 2>&1; then
+      printf 'ERROR 模块停用标记已清除，但初始档位(%s)应用失败，请检查日志\n' "$_en_prof" >&2
+      exit 1
+    fi
+    apply_game_120 "$_en_prof" >/dev/null 2>&1 || true
+    apply_refresh "$_en_prof" >/dev/null 2>&1 || true
+    do_settings >/dev/null 2>&1 || true
+    if is_on "$(cfg_get SCENE_ENABLE 1)"; then
+      daemon_start || {
+        printf 'ERROR 档位已应用，但场景守护启动失败\n' >&2
+        exit 1
+      }
+    fi
+    log info "用户显式恢复启用模块（原状态: $_prev_reason，档位: $_en_prof）"
+    printf '模块已启用（档位: %s，守护: %s）\n' "$_en_prof" "$(daemon_running || printf '未启用')"
     ;;
 
   dumplog)
@@ -763,7 +1311,7 @@ case "$CMD" in
       tail -n 200 "$SLOG" 2>/dev/null
     } > "$out" 2>&1
     chmod 644 "$out" 2>/dev/null
-    printf '已导出: %s\n' "$out"
+    printf '已导出: %s\n提示：分享诊断文件前请确认不含个人敏感信息。\n' "$out"
     ;;
 
   log)
@@ -774,7 +1322,7 @@ case "$CMD" in
     ;;
 
   *)
-    printf 'K70U 智能省电流畅调度 v2.1.6\n'
+    printf 'K70U 智能省电流畅调度 v2.2.2\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'
@@ -784,7 +1332,9 @@ case "$CMD" in
     printf '  cycle               循环切换档位（Action 按钮调用）\n'
     printf '  auto|balanced|powersave|performance   锁定档位\n'
     printf '  apply <profile>     应用档位（不修改配置）\n'
+    printf '  display             重新应用刷新率策略与性能联动（不重跑调参）\n'
     printf '  set KEY VALUE       修改配置项\n'
+  printf '  setbatch K=V ...    原子批量修改配置（失败自动回滚）\n'
     printf '  config              打印当前配置\n'
     printf '  settings            应用动画/扫描设置\n'
     printf '  reload              重载配置并重启守护\n'
@@ -795,4 +1345,5 @@ case "$CMD" in
     printf '  dumplog             导出诊断日志到 /sdcard/Download（发给作者分析）\n'
     ;;
 esac
-exit 0
+_ctl_rc=$?
+exit $_ctl_rc

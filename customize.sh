@@ -4,7 +4,7 @@
 RUNDIR=/data/adb/k70u_smartgov
 
 ui_print "------------------------------------------"
-ui_print " K70U 智能省电流畅调度  v2.1.6"
+ui_print " K70U 智能省电流畅调度  v2.2.2"
 ui_print " 适配: rothko / MT6989 / 天玑 9300+"
 ui_print "------------------------------------------"
 
@@ -156,13 +156,14 @@ fi
 # v2.0.13 补丁: 清除旧版「自动锁 120Hz」残留在系统设置里的强制值。
 # 仅清理旧版脚本写入的强制项与临时锁；不动用户自己在显示设置里选的
 # user_refresh_rate / miui_refresh_rate / peak_refresh_rate。
+ui_print " 正在核验系统设置与旧版残留（请稍候）..."
 service call SurfaceFlinger 1035 i32 -1 </dev/null >/dev/null 2>&1
 cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow </dev/null >/dev/null 2>&1
 cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow </dev/null >/dev/null 2>&1
 _rf_fixed=0
-# 若 settings.bak 仍保存了旧版覆盖前的刷新率原值，先还原再移除备份记录
+# 若 settings.bak 保存了模块覆盖前的刷新率/电源原值，仅还原本模块记录过的键，再移除备份记录（不动用户自行设置的项）
 if [ -f "$RUNDIR/settings.bak" ]; then
-  for _rk in "system:peak_refresh_rate" "secure:user_refresh_rate" "secure:miui_refresh_rate"; do
+  for _rk in "system:peak_refresh_rate" "system:min_refresh_rate" "system:POWER_PERFORMANCE_MODE_OPEN" "secure:user_refresh_rate" "secure:miui_refresh_rate"; do
     _orig=$(awk -F'|' -v p="$_rk" '$1==p {v=$2} END {printf "%s", v}' "$RUNDIR/settings.bak" 2>/dev/null)
     if [ -n "$_orig" ]; then
       _ns=${_rk%%:*}; _k=${_rk#*:}
@@ -178,33 +179,6 @@ if [ -f "$RUNDIR/settings.bak" ]; then
     "$RUNDIR/settings.bak" > "$RUNDIR/settings.bak.tmp" 2>/dev/null \
     && mv -f "$RUNDIR/settings.bak.tmp" "$RUNDIR/settings.bak"
 fi
-for _rk in "system:min_refresh_rate" "system:POWER_PERFORMANCE_MODE_OPEN"; do
-  _ns=${_rk%%:*}; _k=${_rk#*:}
-  _cur=$(settings get "$_ns" "$_k" 2>/dev/null | tr -d '\r')
-  if [ -n "$_cur" ] && [ "$_cur" != "null" ]; then
-    settings delete "$_ns" "$_k" </dev/null >/dev/null 2>&1
-    _rf_fixed=1
-  fi
-done
-# 若 peak_refresh_rate 残留 60/60.0，一并清除交还系统高刷管理
-_prr=$(settings get system peak_refresh_rate 2>/dev/null | tr -d '\r')
-case "$_prr" in
-  60|60.0|60.00*)
-    settings delete system peak_refresh_rate </dev/null >/dev/null 2>&1
-    _rf_fixed=1
-    ;;
-esac
-# v2.0.15：user/miui_refresh_rate 残留 60 同样清除（旧版备份污染写回的锁 60 值）
-for _rk in "secure:user_refresh_rate" "secure:miui_refresh_rate" "system:min_refresh_rate"; do
-  _ns=${_rk%%:*}; _k=${_rk#*:}
-  _cur=$(settings get "$_ns" "$_k" 2>/dev/null | tr -d '\r')
-  case "$_cur" in
-    60|60.0|60.00*)
-      settings delete "$_ns" "$_k" </dev/null >/dev/null 2>&1
-      _rf_fixed=1
-      ;;
-  esac
-done
 # v2.0.16：游戏粘滞 120->240（小窗/状态栏期间不掉档）、稳帧限频放宽减掉帧
 for _mig in "GAME_STICKY_S 120 240" "GAME_SUSTAIN_BIG_PCT 85 90" "GAME_SUSTAIN_MID_PCT 90 95" "GAME_SUSTAIN_GPU_PCT 90 95"; do
   set -- $_mig
@@ -226,7 +200,22 @@ if grep -q '^GAME_STICKY_S=240$' "$RUNDIR/config.cfg" 2>/dev/null; then
 fi
 grep -q '^FENCE_BATT_MAX_C=' "$RUNDIR/config.cfg" 2>/dev/null || printf 'FENCE_BATT_MAX_C=42\n' >> "$RUNDIR/config.cfg"
 # v2.0.15 新配置项迁移（旧 config.cfg 没有则补上默认值）
-for _kv in "GAME_SF_LOCK=1" "CHG_THERMAL_GAME_C=50"; do
+# 方案一迁移：默认改为跟随游戏（不全局硬锁 120Hz），可在客户端全局或按应用指定 60/90/120/144Hz
+if [ ! -f "$RUNDIR/.sf_optin_migrated" ]; then
+  if grep -q '^GAME_SF_LOCK=1$' "$RUNDIR/config.cfg" 2>/dev/null; then
+    grep -v '^GAME_SF_LOCK=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null \
+      && printf 'GAME_SF_LOCK=0\n' >> "$RUNDIR/config.cfg.tmp" \
+      && mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+    if grep -q '^PERF_LOCK_HZ=120$' "$RUNDIR/config.cfg" 2>/dev/null; then
+      grep -v '^PERF_LOCK_HZ=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null \
+        && printf 'PERF_LOCK_HZ=0\n' >> "$RUNDIR/config.cfg.tmp" \
+        && mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
+    fi
+    ui_print " 游戏显示硬锁已迁为默认跟随游戏（可全局或分应用自选 60/90/120/144Hz）"
+  fi
+  touch "$RUNDIR/.sf_optin_migrated" 2>/dev/null
+fi
+for _kv in "GAME_SF_LOCK=0" "CHG_THERMAL_GAME_C=50" "BYPASS_CHARGE=0" "CHARGE_LIMIT_PCT=0" "SPEED_MODE_LINK=0" "SMART_FPS_OFF=1" "DDR_FLOOR_BOOST=0" "KERNEL_TRACE_OFF=0"; do
   _kk=${_kv%%=*}
   grep -q "^${_kk}=" "$RUNDIR/config.cfg" 2>/dev/null || printf '%s\n' "$_kv" >> "$RUNDIR/config.cfg"
 done
@@ -242,17 +231,24 @@ if [ -f "$RUNDIR/config.cfg" ]; then
   grep -vE '^BYPASS_(CHG|MIN_BATT|MAX_BATT)=' "$RUNDIR/config.cfg" > "$RUNDIR/config.cfg.tmp" 2>/dev/null \
     && mv -f "$RUNDIR/config.cfg.tmp" "$RUNDIR/config.cfg"
 fi
-# 先记录现场：有没有停用标记 / 旧守护，决定后面要不要播报（避免无中生有）
+# v2.2.2：升级时严格保留用户主动停用与 Bootloop 保护状态，绝不静默清除停用标记
 _had_disabled=0
+_dis_type=none
 _had_daemon=0
-if [ -f "$RUNDIR/disabled" ] || [ -f "$MODPATH/disable" ] || \
-   [ -f "/data/adb/modules/k70u_smartgov/disable" ] || [ -f "/data/adb/modules_update/k70u_smartgov/disable" ]; then
+if [ -f "$RUNDIR/guard.disabled" ]; then
   _had_disabled=1
+  _dis_type=guard
+elif [ -f "$RUNDIR/user.disabled" ] || [ -f "$RUNDIR/disabled" ]; then
+  _had_disabled=1
+  _dis_type=user
+elif [ -f "$MODPATH/disable" ] || [ -f "/data/adb/modules/k70u_smartgov/disable" ] || [ -f "/data/adb/modules_update/k70u_smartgov/disable" ]; then
+  _had_disabled=1
+  _dis_type=manager
 fi
 [ -f "$RUNDIR/scened.pid" ] && _had_daemon=1
-echo 0 > "$RUNDIR/boot_count" 2>/dev/null
-rm -f "$RUNDIR/disabled" "$RUNDIR/scened.pid" "$MODPATH/disable" "/data/adb/modules/k70u_smartgov/disable" 2>/dev/null
-rmdir "$RUNDIR/scened.lock" 2>/dev/null
+# 仅在未触发 Bootloop 保护时重置 boot_count，并清理本次升级前的陈旧锁
+[ "$_dis_type" != "guard" ] && printf '0\n' > "$RUNDIR/boot_count" 2>/dev/null
+rm -rf "$RUNDIR/scened.lock" "$RUNDIR/apply.lock" "$RUNDIR/config.lock" 2>/dev/null
 
 # 安装器默认 0644，给脚本补执行权限
 for f in "$MODPATH"/bin/*.sh "$MODPATH"/action.sh "$MODPATH"/uninstall.sh \
@@ -269,22 +265,28 @@ ui_print " 配置文件: $RUNDIR/config.cfg"
 ui_print " 管理命令: su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh status'"
 ui_print " 管理器内点 Action 循环切档，WebUI 支持实时遥测与分应用策略"
 ui_print " 重要提醒: 请勿与 Scene 等调度工具同时开启频率控制（双路径会打架）"
-# 若当前已开机（如临时 Root 覆盖刷入），立即清理旧游离守护并拉起新版生效
+# 若当前已开机（如临时 Root 覆盖刷入），仅在未停用时热重启守护；绝不强制启用已停用模块，也不强制 release GPU 顶穿原厂
 if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
   sh "$MODPATH/bin/ctl.sh" daemon-stop >/dev/null 2>&1
-  sh "$MODPATH/bin/gpu.sh" release >/dev/null 2>&1
-  sh "$MODPATH/bin/ctl.sh" enable >/dev/null 2>&1
-  if [ "$_had_daemon" = "1" ]; then
-    ui_print " 已清理旧守护并拉起新版（当前已开机，配置与守护即时生效）"
+  if [ "$_had_disabled" = "1" ]; then
+    if [ "$_dis_type" = "guard" ]; then
+      ui_print " 模块当前处于 Bootloop 自动保护停用状态：已完成文件升级，保持停用"
+      ui_print " 如确认系统已稳定，请手动执行 ctl.sh enable 显式恢复"
+    else
+      ui_print " 模块当前处于停用状态：已完成文件升级，保持停用不主动调参"
+    fi
   else
-    ui_print " 已即时拉起守护（当前已开机，无需等待下次开机）"
+    ui_print " 检测到当前已开机，正在热重启守护并应用策略（约 2~3 秒，请勿退出）..."
+    sh "$MODPATH/bin/ctl.sh" reload >/dev/null 2>&1
+    if [ "$_had_daemon" = "1" ]; then
+      ui_print " 已清理旧守护并拉起新版（当前已开机，配置与守护即时生效）"
+    else
+      ui_print " 已即时拉起守护（当前已开机，无需等待下次开机）"
+    fi
   fi
+else
+  rm -f "$RUNDIR/scened.pid" 2>/dev/null
 fi
-# v2.0.11 安装兜底：清除 guard 自动停用残留（缺失 service.sh 导致 boot_count 永不清零误停用）
-rm -f "$RUNDIR/disabled" 2>/dev/null
-rm -f "$MODPATH/disable" /data/adb/modules/k70u_smartgov/disable /data/adb/modules_update/k70u_smartgov/disable 2>/dev/null
-echo 0 > "$RUNDIR/boot_count" 2>/dev/null
-[ "$_had_disabled" = "1" ] && ui_print " 已清除停用标记（guard 误停用恢复）"
 
 ui_print " 建议重启一次让新版脚本完整接管；所有改动可一键还原"
 ui_print "------------------------------------------"

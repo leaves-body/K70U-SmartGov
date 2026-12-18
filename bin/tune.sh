@@ -7,6 +7,60 @@ MODDIR=${0%/*}
 export K70U_ROOT=$(dirname "$MODDIR")
 . "$MODDIR/common.sh"
 
+# v2.1.11：并发应用互斥锁，防止守护进程 apply 与 App 手动切档并发互踩临时文件
+_APPLY_LOCK="$RUNDIR/apply.lock"
+_APPLY_OWN=0
+_al_tries=0
+while :; do
+  if mkdir "$_APPLY_LOCK" 2>/dev/null; then
+    _APPLY_OWN=1
+    break
+  fi
+  if [ -r "$_APPLY_LOCK/pid" ]; then
+    _al_pid=$(head -n 1 "$_APPLY_LOCK/pid" 2>/dev/null | tr -cd '0-9')
+    if [ -z "$_al_pid" ] || ! _pid_is_shell "$_al_pid"; then
+      rm -rf "$_APPLY_LOCK" 2>/dev/null
+      continue
+    fi
+  else
+    # 无 pid 文件：可能是 mkdir 后的极短窗口，也可能是崩溃残留；超过 3 秒视为陈旧锁清理
+    _al_mt=$(stat -c %Y "$_APPLY_LOCK" 2>/dev/null)
+    _al_now=$(date +%s 2>/dev/null)
+    case "$_al_mt:$_al_now" in
+      *[!0-9:]*) ;;
+      *)
+        if [ $((_al_now - _al_mt)) -ge 3 ]; then
+          rm -rf "$_APPLY_LOCK" 2>/dev/null
+          continue
+        fi
+        ;;
+    esac
+  fi
+  _al_tries=$((_al_tries + 1))
+  [ "$_al_tries" -ge 100 ] && break
+  sleep 0.1
+done
+if [ "$_APPLY_OWN" = "1" ]; then
+  printf '%s\n' "$$" > "$_APPLY_LOCK/pid" 2>/dev/null || {
+    rmdir "$_APPLY_LOCK" 2>/dev/null
+    log error "无法记录调参锁所有者，拒绝执行"
+    exit 75
+  }
+  _release_apply_lock() {
+    rm -f "$RUNDIR/policies.tmp.$$" "$RUNDIR/policies.tmp.$$.s" "$RUNDIR/nodes.state.tmp.$$" 2>/dev/null
+    _lock_pid=$(head -n 1 "$_APPLY_LOCK/pid" 2>/dev/null | tr -cd '0-9')
+    [ "$_lock_pid" = "$$" ] && rm -f "$_APPLY_LOCK/pid" 2>/dev/null && rmdir "$_APPLY_LOCK" 2>/dev/null
+  }
+  trap '_release_apply_lock' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+else
+  log warn "apply 互斥锁等待超时，拒绝无锁执行"
+  printf '调参任务繁忙，等待超时；本次未修改参数，请稍后重试\n' >&2
+  exit 75
+fi
+
 P=$1
 case "$P" in
   balanced|powersave|performance|game_sustain|boot) ;;
@@ -23,7 +77,7 @@ fi
 
 # ---- 簇发现：按 cpuinfo_max_freq 排序 -> EFF(小) BIG(中) PRI(大) ----
 CPUBASE=/sys/devices/system/cpu/cpufreq
-PLIST=$RUNDIR/policies.tmp
+PLIST=$RUNDIR/policies.tmp.$$
 : > "$PLIST" 2>/dev/null
 for p in "$CPUBASE"/policy[0-9]*; do
   [ -d "$p" ] || continue
@@ -76,8 +130,10 @@ cap_pct() {
   _mkey="cpu.${p##*/}"
   _mine=$(mine_get "$_mkey")
   if [ "$cur" = "$target" ]; then
-    # v2.0.14：当前值已等于我方目标时补记 mine，防止重启/重刷后丢失记账导致性能档跳过解锁
-    mine_set "$_mkey" "$target"
+    # v2.1.11：仅当原本已有我方归属记录（或处于硬件满血）时才续记，绝不冒领原厂温控恰好压到同频点的限制
+    if [ -n "$_mine" ] || [ "$cur" = "$hwmax" ]; then
+      mine_set "$_mkey" "$target"
+    fi
     return 0
   fi
   # v2.1.6 严格归属判断（与 PPM 口径统一）：
@@ -171,8 +227,8 @@ apply_pol() {
   # 比 v2.0.5 省电（仍收 8-35%），比 v2.0.6 流畅（多留 300-500MHz 余量）。
   case "$P:$role" in
     game_sustain:eff)   PCT=$(num "$(cfg_get GAME_SUSTAIN_LITTLE_PCT 100)") ;;
-    game_sustain:big)   PCT=$(num "$(cfg_get GAME_SUSTAIN_MID_PCT 90)") ;;
-    game_sustain:prime) PCT=$(num "$(cfg_get GAME_SUSTAIN_BIG_PCT 85)") ;;
+    game_sustain:big)   PCT=$(num "$(cfg_get GAME_SUSTAIN_MID_PCT 95)") ;;
+    game_sustain:prime) PCT=$(num "$(cfg_get GAME_SUSTAIN_BIG_PCT 90)") ;;
     balanced:eff)     PCT=$(num "$(cfg_get BAL_PCT_LITTLE 92)") ;;
     balanced:big)     PCT=$(num "$(cfg_get BAL_PCT_MID 65)") ;;
     balanced:prime)   PCT=$(num "$(cfg_get BAL_PCT_BIG 60)") ;;
@@ -423,10 +479,9 @@ apply_cpuset() {
         if [ "$P" = "performance" ] || [ "$P" = "game_sustain" ]; then
           rw "$f"
         elif [ "$cur" != "$dflt" ]; then
-          node_backup_force "$f" "$dflt"
+          # v2.2.2：保留系统真实原始值，绝不用模块默认值覆盖 backup.tsv 原值
+          node_backup "$f"
           w "$f" "$dflt"
-        else
-          [ "$(node_orig "$f")" = "$dflt" ] || node_backup_force "$f" "$dflt"
         fi
         ;;
       *)
@@ -444,7 +499,10 @@ case "$P" in
   powersave)   SW=80;  DWB=3000; DE=6000; VFS=120; RA=64 ;;
   performance) SW=100; DWB=500;  DE=1500; VFS=80;  RA=256 ;;
 esac
-w /proc/sys/vm/swappiness "$SW"
+# 开发者 ZRAM 微调接管期间，场景档不得覆盖用户明确设置的 swappiness。
+if ! { is_on "$(cfg_get DEV_MODE 0)" && is_on "$(cfg_get DEV_ZRAM_ENABLE 0)"; }; then
+  w /proc/sys/vm/swappiness "$SW"
+fi
 w /proc/sys/vm/dirty_writeback_centisecs "$DWB"
 w /proc/sys/vm/dirty_expire_centisecs "$DE"
 w /proc/sys/vm/vfs_cache_pressure "$VFS"
@@ -552,7 +610,24 @@ if [ -f "$GPUSH" ]; then
   fi
 fi
 
+
+# ---- 开发者模式：天玑 9300 DDR 内存总线地板 (mtk-dvfsrc-devfreq) ----
+_DDR_NODE=/sys/class/devfreq/mtk-dvfsrc-devfreq/userspace/set_freq
+if is_on "$(cfg_get DEV_MODE 0)" && is_on "$(cfg_get DDR_FLOOR_BOOST 0)" && [ -w "$_DDR_NODE" ]; then
+  if [ "$P" = "performance" ] || [ "$P" = "game_sustain" ]; then
+    node_backup "$_DDR_NODE" 2>/dev/null
+    w "$_DDR_NODE" 5500000000 >/dev/null 2>&1 && printf '1\n' > "$RUNDIR/ddr_floor.active" 2>/dev/null
+  else
+    rw "$_DDR_NODE" >/dev/null 2>&1 || true
+    rm -f "$RUNDIR/ddr_floor.active" 2>/dev/null
+  fi
+elif [ -f "$RUNDIR/ddr_floor.active" ]; then
+  rw "$_DDR_NODE" >/dev/null 2>&1 || true
+  rm -f "$RUNDIR/ddr_floor.active" 2>/dev/null
+fi
+
 printf '%s\n' "$P" > "$STATE" 2>/dev/null
+printf '%s|%s\n' "$P" "$(date +%s 2>/dev/null || echo 0)" > "$RUNDIR/last_apply.ok" 2>/dev/null
 log profile "applied $P (eff=$EFF big=$BIG prime=$PRI)"
 printf '已应用档位: %s | 簇: %s / %s / %s\n' "$P" "${EFF##*/}" "${BIG##*/}" "${PRI##*/}"
 exit 0

@@ -27,6 +27,107 @@ read1() {
   printf '%s' "$_r1"
 }
 
+# Config lock with owner PID. Never remove a live owner's lock; recover only
+# when the recorded PID is gone, or an ownerless mkdir window is stale.
+boot_id_get() {
+  _bid=''
+  if [ -r /proc/sys/kernel/random/boot_id ]; then
+    IFS= read -r _bid < /proc/sys/kernel/random/boot_id 2>/dev/null || _bid=''
+    _bid=${_bid%%$'\r'*}
+  fi
+  if [ -z "$_bid" ]; then
+    _now=$(date +%s 2>/dev/null)
+    _up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+    case "$_now:$_up" in
+      *[!0-9:]*) _bid="fallback_0" ;;
+      *) _bid="fallback_$(( (_now - _up) / 60 ))" ;;
+    esac
+  fi
+  printf '%s' "$_bid"
+}
+
+_pid_is_shell() {
+  _ps_pid=$1
+  case "$_ps_pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$_ps_pid" 2>/dev/null || return 1
+  [ -r "/proc/$_ps_pid/cmdline" ] || return 0
+  tr '\0' ' ' < "/proc/$_ps_pid/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash)( |$)'
+}
+
+cleanup_stale_locks() {
+  for _lk in "$RUNDIR/config.lock" "$RUNDIR/apply.lock"; do
+    [ -d "$_lk" ] || continue
+    if [ -r "$_lk/pid" ]; then
+      _lp=$(head -n 1 "$_lk/pid" 2>/dev/null | tr -cd '0-9')
+      if [ -z "$_lp" ] || ! _pid_is_shell "$_lp"; then
+        rm -f "$_lk/pid" 2>/dev/null
+        rmdir "$_lk" 2>/dev/null
+      fi
+    else
+      _lm=$(stat -c %Y "$_lk" 2>/dev/null)
+      _ln=$(date +%s 2>/dev/null)
+      case "$_lm:$_ln" in
+        *[!0-9:]*) ;;
+        *) [ $((_ln - _lm)) -ge 5 ] && rmdir "$_lk" 2>/dev/null ;;
+      esac
+    fi
+  done
+  if [ -d "$RUNDIR/scened.lock" ]; then
+    _sp=$(head -n 1 "$PIDF" 2>/dev/null | tr -cd '0-9')
+    _sp_alive=0
+    if [ -n "$_sp" ] && kill -0 "$_sp" 2>/dev/null && [ -r "/proc/$_sp/cmdline" ]; then
+      tr '\0' ' ' < "/proc/$_sp/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash) .*scened\.sh( |$)' && _sp_alive=1
+    fi
+    if [ "$_sp_alive" = "0" ]; then
+      rm -f "$PIDF" 2>/dev/null
+      rmdir "$RUNDIR/scened.lock" 2>/dev/null
+    fi
+  fi
+}
+
+cfg_lock_acquire() {
+  _cl_dir="$RUNDIR/config.lock"
+  _cl_tries=0
+  while ! mkdir "$_cl_dir" 2>/dev/null; do
+    if [ -r "$_cl_dir/pid" ]; then
+      _cl_pid=$(head -n 1 "$_cl_dir/pid" 2>/dev/null | tr -cd '0-9')
+      if [ -z "$_cl_pid" ] || ! _pid_is_shell "$_cl_pid"; then
+        rm -f "$_cl_dir/pid" 2>/dev/null
+        rmdir "$_cl_dir" 2>/dev/null
+        continue
+      fi
+    else
+      _cl_mtime=$(stat -c %Y "$_cl_dir" 2>/dev/null)
+      _cl_now=$(date +%s 2>/dev/null)
+      case "$_cl_mtime:$_cl_now" in
+        *[!0-9:]*) ;;
+        *)
+          if [ $((_cl_now - _cl_mtime)) -ge 5 ]; then
+            rmdir "$_cl_dir" 2>/dev/null
+            continue
+          fi
+          ;;
+      esac
+    fi
+    _cl_tries=$((_cl_tries + 1))
+    [ "$_cl_tries" -ge 50 ] && { log warn "配置写入锁超时"; return 1; }
+    sleep 0.1
+  done
+  printf '%s\n' "$$" > "$_cl_dir/pid" 2>/dev/null || {
+    rmdir "$_cl_dir" 2>/dev/null
+    return 1
+  }
+  return 0
+}
+cfg_lock_release() {
+  _cl_dir="$RUNDIR/config.lock"
+  _cl_pid=$(head -n 1 "$_cl_dir/pid" 2>/dev/null | tr -cd '0-9')
+  if [ "$_cl_pid" = "$$" ]; then
+    rm -f "$_cl_dir/pid" 2>/dev/null
+    rmdir "$_cl_dir" 2>/dev/null
+  fi
+}
+
 # ---------- config ----------
 cfg_load() {
   [ -f "$CFG" ] || return 1
@@ -36,7 +137,9 @@ cfg_load() {
       ''|'#'*) continue ;;
       *=*)
         _k=${_line%%=*}
-        _k=$(printf '%s' "$_k" | tr -d ' \t')
+        case "$_k" in
+          *' '*|*'	'*) _k=$(printf '%s' "$_k" | tr -d ' \t') ;;
+        esac
         case "$_k" in
           [A-Z]*)
             case "$_k" in
@@ -56,20 +159,43 @@ cfg_load
 # v2.0.17：统一停用判定。管理器拨开关关模块只在模块目录生成 disable 文件
 # （卸载待执行是 remove），旧版只认 ctl.sh disable 写的 $RUNDIR/disabled，
 # 拨开关后守护照常运行、频率上限无人还原，软重启后残留焊死（2026-12-05 实测）。
+# v2.2.2：区分停用原因（remove / bootloop_guard / user / manager / none）
+module_disable_reason() {
+  if [ -f "$K70U_ROOT/remove" ]; then
+    printf 'remove'
+  elif [ -f "$RUNDIR/guard.disabled" ]; then
+    printf 'bootloop_guard'
+  elif [ -f "$RUNDIR/user.disabled" ]; then
+    printf 'user'
+  elif [ -f "$K70U_ROOT/disable" ]; then
+    printf 'manager'
+  elif [ -f "$RUNDIR/disabled" ]; then
+    printf 'user'
+  else
+    printf 'none'
+  fi
+}
+
 module_disabled() {
-  [ -f "$RUNDIR/disabled" ] || [ -f "$K70U_ROOT/disable" ] || [ -f "$K70U_ROOT/remove" ]
+  [ -f "$K70U_ROOT/remove" ] || [ -f "$RUNDIR/guard.disabled" ] ||   [ -f "$RUNDIR/user.disabled" ] || [ -f "$K70U_ROOT/disable" ] ||   [ -f "$RUNDIR/disabled" ]
 }
 
 cfg_get() {
+  case "$1" in
+    [A-Z]*)
+      case "$1" in *[!A-Z0-9_]*) printf '%s' "$2"; return 0 ;; esac
+      ;;
+    *) printf '%s' "$2"; return 0 ;;
+  esac
   eval "v=\${$1:-}"
   if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "$2"; fi
 }
 
-cfg_set() {
+cfg_validate_kv() {
   k=$1
   raw=${2-}
   case "$k" in
-    PROFILE|SCENE_ENABLE|NIGHT_ENABLE|NIGHT_START|NIGHT_END|LOW_BATTERY|CHARGE_PROFILE|SCREEN_OFF_POWERSAVE|SCREEN_OFF_MAINT|GAME_BOOST|GAME_STICKY_S|GAME_PKGS|THERMAL_GUARD_C|HARD_THERMAL_C|HARD_THERMAL_GAME_C|HARD_THERMAL_ALL_C|CHG_THERMAL_C|BAL_PCT_BIG|BAL_PCT_MID|BAL_PCT_LITTLE|POW_PCT_BIG|POW_PCT_MID|POW_PCT_LITTLE|CPU_FLOOR_MHZ|PPM_LOCK|POWERSAVE_UP_RATE_US|GAME_UNLOCK_120|GAME_SUPPRESS_JOYOSE|GAME_REFRESH_HZ|PERF_LOCK_HZ|GAME_SF_LOCK|CHG_THERMAL_GAME_C|REFRESH_ENABLE|REFRESH_POWERSAVE_HZ|ANIM_SCALE|SCAN_TWEAK|LOG_ENABLE|POLL_SCREEN_ON|POLL_SCREEN_OFF|CPUSET_SYSBG|REAPPLY_TICKS|GAME_SUSTAIN_ENABLE|GAME_SUSTAIN_BIG_PCT|GAME_SUSTAIN_MID_PCT|GAME_SUSTAIN_LITTLE_PCT|GAME_SUSTAIN_GPU_PCT|FENCE_BATT_MAX_C|GPU_CTRL|GPU_POWERSAVE_PCT|GPU_BALANCED_PCT|GPU_GAME_MAX_MHZ|MTK_GAME_TUNE|GAME_BATT_SUSTAIN_C) ;;
+    PROFILE|SCENE_ENABLE|NIGHT_ENABLE|NIGHT_START|NIGHT_END|LOW_BATTERY|CHARGE_PROFILE|SCREEN_OFF_POWERSAVE|SCREEN_OFF_MAINT|GAME_BOOST|GAME_STICKY_S|GAME_PKGS|THERMAL_GUARD_C|HARD_THERMAL_C|HARD_THERMAL_GAME_C|HARD_THERMAL_ALL_C|CHG_THERMAL_C|BAL_PCT_BIG|BAL_PCT_MID|BAL_PCT_LITTLE|POW_PCT_BIG|POW_PCT_MID|POW_PCT_LITTLE|CPU_FLOOR_MHZ|PPM_LOCK|POWERSAVE_UP_RATE_US|GAME_UNLOCK_120|GAME_SUPPRESS_JOYOSE|GAME_REFRESH_HZ|PERF_LOCK_HZ|GAME_SF_LOCK|CHG_THERMAL_GAME_C|REFRESH_ENABLE|REFRESH_POWERSAVE_HZ|ANIM_SCALE|SCAN_TWEAK|LOG_ENABLE|POLL_SCREEN_ON|POLL_SCREEN_OFF|CPUSET_SYSBG|REAPPLY_TICKS|GAME_SUSTAIN_ENABLE|GAME_SUSTAIN_BIG_PCT|GAME_SUSTAIN_MID_PCT|GAME_SUSTAIN_LITTLE_PCT|GAME_SUSTAIN_GPU_PCT|FENCE_BATT_MAX_C|GPU_CTRL|GPU_POWERSAVE_PCT|GPU_BALANCED_PCT|GPU_GAME_MAX_MHZ|MTK_GAME_TUNE|GAME_BATT_SUSTAIN_C|DEV_MODE|FAST_CHG_ENABLE|FAST_CHG_MAX_C|DEV_THERM_ENABLE|DEV_CPU_ENABLE|DEV_ZRAM_ENABLE|ZRAM_SWAPPINESS|BYPASS_CHARGE|CHARGE_LIMIT_PCT|SPEED_MODE_LINK|SMART_FPS_OFF|DDR_FLOOR_BOOST|KERNEL_TRACE_OFF) ;;
     *) log warn "拒绝未知配置键: $k"; return 1 ;;
   esac
   # 配置值不允许换行、等号、Shell 元字符或空白，避免写入损坏/命令注入。
@@ -86,10 +212,10 @@ cfg_set() {
     PROFILE|CHARGE_PROFILE)
       case "$v" in auto|balanced|powersave|performance) ;; *) log warn "配置档位无效: $k=$v"; return 1 ;; esac
       ;;
-    SCENE_ENABLE|NIGHT_ENABLE|SCREEN_OFF_POWERSAVE|SCREEN_OFF_MAINT|GAME_BOOST|PPM_LOCK|GAME_UNLOCK_120|GAME_SUPPRESS_JOYOSE|GAME_SF_LOCK|REFRESH_ENABLE|SCAN_TWEAK|LOG_ENABLE|GAME_SUSTAIN_ENABLE|GPU_CTRL|MTK_GAME_TUNE)
+    SCENE_ENABLE|NIGHT_ENABLE|SCREEN_OFF_POWERSAVE|SCREEN_OFF_MAINT|GAME_BOOST|PPM_LOCK|GAME_UNLOCK_120|GAME_SUPPRESS_JOYOSE|GAME_SF_LOCK|REFRESH_ENABLE|SCAN_TWEAK|LOG_ENABLE|GAME_SUSTAIN_ENABLE|GPU_CTRL|MTK_GAME_TUNE|DEV_MODE|FAST_CHG_ENABLE|DEV_THERM_ENABLE|DEV_CPU_ENABLE|DEV_ZRAM_ENABLE)
       case "$v" in 0|1) ;; *) log warn "配置开关必须为 0/1: $k=$v"; return 1 ;; esac
       ;;
-    LOW_BATTERY) _cfg_int_range 1 100 || { log warn "配置超出范围: $k=$v"; return 1; } ;;
+    LOW_BATTERY) _cfg_int_range 0 100 || { log warn "配置超出范围: $k=$v"; return 1; } ;;
     NIGHT_START|NIGHT_END)
       case "$v" in ???? ) ;; *) log warn "时间必须为四位 HHMM: $k=$v"; return 1 ;; esac
       _cfg_int_range 0 2359 || { log warn "时间格式应为 HHMM: $k=$v"; return 1; }
@@ -98,6 +224,12 @@ cfg_set() {
       ;;
     BAL_PCT_BIG|BAL_PCT_MID|BAL_PCT_LITTLE|POW_PCT_BIG|POW_PCT_MID|POW_PCT_LITTLE|GAME_SUSTAIN_BIG_PCT|GAME_SUSTAIN_MID_PCT|GAME_SUSTAIN_LITTLE_PCT|GAME_SUSTAIN_GPU_PCT|GPU_POWERSAVE_PCT|GPU_BALANCED_PCT)
       _cfg_int_range 0 100 || { log warn "百分比必须在 0-100: $k=$v"; return 1; } ;;
+    FAST_CHG_MAX_C) _cfg_int_range 38 46 || { log warn "配置超出范围: $k=$v"; return 1; } ;;
+    ZRAM_SWAPPINESS) _cfg_int_range 10 100 || { log warn "ZRAM swappiness 必须在 10-100: $k=$v"; return 1; } ;;
+    CHARGE_LIMIT_PCT)
+      case "$v" in 0) ;; *) _cfg_int_range 80 95 || { log warn "充电上限必须为关闭(0)或 80-95: $k=$v"; return 1; } ;; esac ;;
+    BYPASS_CHARGE|SPEED_MODE_LINK|SMART_FPS_OFF|DDR_FLOOR_BOOST|KERNEL_TRACE_OFF)
+      case "$v" in 0|1) ;; *) log warn "配置开关必须为 0/1: $k=$v"; return 1 ;; esac ;;
     THERMAL_GUARD_C|HARD_THERMAL_C|HARD_THERMAL_GAME_C|HARD_THERMAL_ALL_C|CHG_THERMAL_C|CHG_THERMAL_GAME_C|FENCE_BATT_MAX_C|GAME_BATT_SUSTAIN_C)
       _cfg_int_range 0 120 || { log warn "温度阈值必须在 0-120: $k=$v"; return 1; } ;;
     GAME_STICKY_S) _cfg_int_range 0 600 || { log warn "游戏粘滞秒数必须在 0-600: $k=$v"; return 1; } ;;
@@ -158,16 +290,18 @@ cfg_set() {
       ;;
   esac
 
+  return 0
+}
+
+cfg_set() {
+  k=$1
+  v=${2-}
+  cfg_validate_kv "$k" "$v" || return 1
   mkdir -p "$RUNDIR" 2>/dev/null || return 1
   lock="$RUNDIR/config.lock"
-  tries=0
-  while ! mkdir "$lock" 2>/dev/null; do
-    tries=$((tries + 1))
-    [ "$tries" -ge 30 ] && { log warn "配置写入锁超时: $k"; return 1; }
-    sleep 0.1
-  done
+  cfg_lock_acquire || { log warn "配置写入锁超时: $k"; return 1; }
   tmp="$CFG.tmp.$$"
-  cleanup_cfg_lock() { rm -f "$tmp" 2>/dev/null; rmdir "$lock" 2>/dev/null; }
+  cleanup_cfg_lock() { rm -f "$tmp" 2>/dev/null; cfg_lock_release; }
 
   if [ ! -f "$CFG" ]; then
     { printf '# K70U SmartGov config\n'; printf '%s=%s\n' "$k" "$v"; } > "$tmp" || { cleanup_cfg_lock; return 1; }
@@ -194,6 +328,112 @@ cfg_set() {
   cleanup_cfg_lock
   eval "export $k=\"\$v\"" 2>/dev/null || return 1
   log info "配置已写入: $k=$v"
+  return 0
+}
+
+
+# v2.1.10：原子批量配置提交与失败回滚保护（全量预校验 -> 快照 -> 临时文件写入 -> 原子替换 -> 回读验证，失败自动回滚）
+cfg_set_batch() {
+  [ "$#" -gt 0 ] || { log warn "批量配置为空"; return 1; }
+  for _pair in "$@"; do
+    case "$_pair" in
+      *=*) ;;
+      *) log warn "批量配置格式无效: $_pair"; return 1 ;;
+    esac
+    _bk=${_pair%%=*}
+    _bv=${_pair#*=}
+    cfg_validate_kv "$_bk" "$_bv" || return 1
+  done
+
+  mkdir -p "$RUNDIR" 2>/dev/null || return 1
+  _tx_lock="$RUNDIR/config.lock"
+  cfg_lock_acquire || { log warn "批量配置写入锁超时"; return 1; }
+  _tx_bak="$CFG.tx.bak.$$"
+  _tx_tmp="$CFG.tx.tmp.$$"
+  _tx_stg="$CFG.tx.stg.$$"
+  _tx_restore="$CFG.tx.restore.$$"
+  _tx_had_cfg=0
+  _tx_files_equal() {
+    if command -v cmp >/dev/null 2>&1; then
+      cmp -s "$1" "$2" 2>/dev/null
+    else
+      [ -f "$1" ] && [ -f "$2" ] && [ "$(wc -c < "$1" 2>/dev/null)" = "$(wc -c < "$2" 2>/dev/null)" ]
+    fi
+  }
+  _tx_cleanup() {
+    rm -f "$_tx_tmp" "$_tx_stg" "$_tx_restore" 2>/dev/null
+    [ "${1:-0}" = "1" ] && rm -f "$_tx_bak" 2>/dev/null
+    cfg_lock_release
+  }
+  _tx_rollback() {
+    _tx_restore_ok=0
+    if [ "$_tx_had_cfg" -eq 1 ]; then
+      if [ -f "$_tx_bak" ] && { cp -p "$_tx_bak" "$_tx_restore" 2>/dev/null || cp "$_tx_bak" "$_tx_restore" 2>/dev/null; }; then
+        chmod 0644 "$_tx_restore" 2>/dev/null
+        if mv -f "$_tx_restore" "$CFG" 2>/dev/null && _tx_files_equal "$_tx_bak" "$CFG"; then
+          _tx_restore_ok=1
+        fi
+      fi
+    else
+      if rm -f "$CFG" 2>/dev/null && [ ! -e "$CFG" ]; then
+        _tx_restore_ok=1
+      fi
+    fi
+
+    if [ "$_tx_restore_ok" -eq 1 ]; then
+      warn_always "批量配置事务失败，原配置已恢复并验证"
+      _tx_cleanup 1
+    else
+      warn_always "严重：批量配置回滚未能验证；保留备份 $_tx_bak，请勿手动删除"
+      _tx_cleanup 0
+    fi
+    return 1
+  }
+
+  if [ -f "$CFG" ]; then
+    _tx_had_cfg=1
+    cp -p "$CFG" "$_tx_bak" 2>/dev/null || cp "$CFG" "$_tx_bak" 2>/dev/null || { _tx_cleanup 0; return 1; }
+    _tx_files_equal "$CFG" "$_tx_bak" || { warn_always "配置快照校验失败"; _tx_cleanup 0; return 1; }
+    cp "$CFG" "$_tx_tmp" 2>/dev/null || { _tx_cleanup 0; return 1; }
+  else
+    printf '# K70U SmartGov config\n' > "$_tx_tmp" || { _tx_cleanup 0; return 1; }
+  fi
+
+  for _pair in "$@"; do
+    _bk=${_pair%%=*}
+    _bv=${_pair#*=}
+    awk -v k="$_bk" -v v="$_bv" '
+      BEGIN { done=0 }
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { print; next }
+      {
+        pos=index($0,"=")
+        if (pos > 0 && substr($0,1,pos-1)==k) {
+          if (!done) { print k "=" v; done=1 }
+          next
+        }
+        print
+      }
+      END { if (!done) print k "=" v }
+    ' "$_tx_tmp" > "$_tx_stg" || { _tx_rollback; return 1; }
+    mv -f "$_tx_stg" "$_tx_tmp" || { _tx_rollback; return 1; }
+  done
+
+  chmod 0644 "$_tx_tmp" 2>/dev/null || { _tx_rollback; return 1; }
+  mv -f "$_tx_tmp" "$CFG" || { _tx_rollback; return 1; }
+
+  for _pair in "$@"; do
+    _bk=${_pair%%=*}
+    _bv=${_pair#*=}
+    grep -Fqx "$_bk=$_bv" "$CFG" || { _tx_rollback; return 1; }
+  done
+
+  for _pair in "$@"; do
+    _bk=${_pair%%=*}
+    _bv=${_pair#*=}
+    eval "export $_bk=\"\$_bv\"" 2>/dev/null
+  done
+  _tx_cleanup 1
+  log info "事务配置已提交并回读验证 ($# 项)"
   return 0
 }
 
@@ -312,7 +552,8 @@ node_orig() {
 node_backup() {
   _bn=$1
   [ -f "$_bn" ] || return 1
-  if [ -f "$BAK" ] && awk -F'|' -v p="$_bn" '$1==p {f=1; exit} END{exit !f}' "$BAK" 2>/dev/null; then
+  # v2.2.2：按节点路径字段精确匹配，避免子串误判导致原值未备份
+  if [ -f "$BAK" ] && awk -F'|' -v p="$_bn" '$1==p {f=1} END {exit !f}' "$BAK" 2>/dev/null; then
     return 0
   fi
   IFS= read -r _bv < "$_bn" 2>/dev/null || return 0
@@ -367,6 +608,16 @@ rw() {
 }
 
 # ---------- Android settings（写前备份）----------
+# 快速 settings 封装：优先走原生 Binder 的 cmd settings（~30ms），避免 /system/bin/settings 每次起 Java VM（~1.5s）
+fast_settings() {
+  if command -v cmd >/dev/null 2>&1; then
+    if cmd settings "$@" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  settings "$@"
+}
+
 setg() {
   ns=$1
   k=$2
@@ -375,19 +626,22 @@ setg() {
   old=''
   [ -f "$SBAK" ] && old=$(awk -F'|' -v p="$key" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
   if [ -z "$old" ]; then
-    prev=$(settings get "$ns" "$k" 2>/dev/null)
+    prev=$(fast_settings get "$ns" "$k" 2>/dev/null)
     [ -z "$prev" ] && prev=null
     printf '%s|%s\n' "$key" "$prev" >> "$SBAK" 2>/dev/null
     old="$prev"
   fi
   [ "$old" = "$v" ] && return 0
-  settings put "$ns" "$k" "$v" >/dev/null 2>&1 || return 1
+  # 当前值已等于目标值时不重复写入，避免每次切档/轮询都写 settings 并刷日志
+  cur=$(fast_settings get "$ns" "$k" 2>/dev/null | tr -d '\r')
+  [ "$cur" = "$v" ] && return 0
+  fast_settings put "$ns" "$k" "$v" >/dev/null 2>&1 || return 1
   log setting "$key = $v"
   return 0
 }
 
 getg() {
-  settings get "$1" "$2" 2>/dev/null | head -n 1
+  fast_settings get "$1" "$2" 2>/dev/null | head -n 1
 }
 
 restore_settings() {
@@ -404,16 +658,16 @@ restore_settings() {
         _vi=${v%%.*}
         case "$_vi" in ''|*[!0-9]*) _vi=0 ;; esac
         if [ "$v" = "null" ] || [ "$_vi" -le 60 ]; then
-          settings delete "$ns" "$k" >/dev/null 2>&1
+          fast_settings delete "$ns" "$k" >/dev/null 2>&1
         else
-          settings put "$ns" "$k" "$v" >/dev/null 2>&1
+          fast_settings put "$ns" "$k" "$v" >/dev/null 2>&1
         fi
         ;;
       *)
         if [ "$v" = "null" ]; then
-          settings delete "$ns" "$k" >/dev/null 2>&1
+          fast_settings delete "$ns" "$k" >/dev/null 2>&1
         else
-          settings put "$ns" "$k" "$v" >/dev/null 2>&1
+          fast_settings put "$ns" "$k" "$v" >/dev/null 2>&1
         fi
         ;;
     esac
@@ -432,9 +686,55 @@ restore_settings() {
   log info "settings 已还原"
 }
 
+# 按 settings.bak 精确还原单个键（供 ctl.sh / scened.sh 共用）
+restore_setting_key() {
+  _ns=$1; _k=$2; _key="${_ns}:${_k}"
+  [ -f "$SBAK" ] || return 0
+  _orig=$(awk -F'|' -v p="$_key" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
+  [ -n "$_orig" ] || return 0
+  # v2.0.15 防备份污染：刷新率原值若 <=60（被 PowerKeeper 压过时抓的），删除交还系统默认，绝不写回锁 60
+  case "$_k" in
+    min_refresh_rate|peak_refresh_rate|user_refresh_rate|miui_refresh_rate)
+      _oi=${_orig%%.*}
+      case "$_oi" in ''|*[!0-9]*) _oi=0 ;; esac
+      if [ "$_orig" = "null" ] || [ "$_oi" -le 60 ]; then
+        fast_settings delete "$_ns" "$_k" >/dev/null 2>&1
+        return 0
+      fi
+      ;;
+  esac
+  if [ "$_orig" = "null" ]; then
+    fast_settings delete "$_ns" "$_k" >/dev/null 2>&1
+  else
+    fast_settings put "$_ns" "$_k" "$_orig" >/dev/null 2>&1
+  fi
+}
+
 restore_all() {
   # v2.1.5：任何恢复失败都保留必要快照与归属记录，供后续重试。
   _restore_pending=0
+  # 清理恒温充电 / 旁路供电 / DDR / 内核降噪 / 联动状态标记（节点与设置原值由下方 $BAK/$SBAK 自动还原）
+  rm -f "$RUNDIR/fast_chg.active" "$RUNDIR/bypass_chg.active" "$RUNDIR/ddr_floor.active" "$RUNDIR/ktrace.applied" "$RUNDIR/hyperos_link.active" "$RUNDIR/last_apply.ok" 2>/dev/null
+  # v2.2.2：统一在 restore_all 内按原始快照精确还原 ZRAM swappiness（停用/卸载/手动还原一致）
+  _zram_restored=0
+  if [ -f "$RUNDIR/zram.applied" ]; then
+    _zram_bak="$RUNDIR/zram.swappiness.bak"
+    _zram_orig=$(head -n 1 "$_zram_bak" 2>/dev/null | tr -cd '0-9')
+    if [ -n "$_zram_orig" ] && [ -w /proc/sys/vm/swappiness ]; then
+      printf '%s\n' "$_zram_orig" > /proc/sys/vm/swappiness 2>/dev/null
+      _zram_after=$(head -n 1 /proc/sys/vm/swappiness 2>/dev/null | tr -cd '0-9')
+      if [ "$_zram_after" = "$_zram_orig" ]; then
+        rm -f "$RUNDIR/zram.applied" "$_zram_bak" 2>/dev/null
+        _zram_restored=1
+      else
+        warn_always "ZRAM swappiness 还原回读不符: 期望 $_zram_orig 实读 ${_zram_after:-空}，保留恢复记录"
+        _restore_pending=1
+      fi
+    else
+      warn_always "ZRAM swappiness 还原暂缓: 缺少原值快照或节点不可写，保留恢复记录"
+      _restore_pending=1
+    fi
+  fi
   # 先按归属解除本模块 PPM 硬锁；无法确认归属时让位。
   ppm_restore
   for _idx in 0 1 2; do
@@ -514,8 +814,19 @@ restore_all() {
             mine_del "cpu.$_pol_id"
           fi
           ;;
+        /proc/sys/vm/swappiness)
+          if [ "$_zram_restored" != "1" ]; then
+            if ! printf '%s\n' "$v" > "$n" 2>/dev/null; then
+              warn_always "节点还原写入失败: $n，保留恢复记录"
+              _restore_pending=1
+            fi
+          fi
+          ;;
         *)
-          printf '%s\n' "$v" > "$n" 2>/dev/null
+          if ! printf '%s\n' "$v" > "$n" 2>/dev/null; then
+            warn_always "节点还原写入失败: $n，保留恢复记录"
+            _restore_pending=1
+          fi
           ;;
       esac
     done < "$BAK"
@@ -531,7 +842,12 @@ restore_all() {
   fi
   rm -f "$RUNDIR/bypass.state" "$RUNDIR/nodes.state" 2>/dev/null
   restore_settings
-  log info "全部内核节点与系统设置已还原"
+  if [ "$_restore_pending" -ne 0 ]; then
+    warn_always "恢复未完成：仍有节点无法确认归属或写入回读失败；已保留可重试记录"
+    return 1
+  fi
+  log info "全部可确认归属的内核节点与系统设置已还原"
+  return 0
 }
 
 # ---------- 小工具 ----------
@@ -658,7 +974,8 @@ ppm_parse_line() {
   [ -n "$_pidx" ] || return 1
   [ -n "$_pfreq" ] || return 1
   case "$_pidx" in *[!0-9]*) return 1 ;; esac
-  printf '%s %s\n' "$_pidx" "$_pfreq"
+  _PPM_PARSE_IDX=$_pidx
+  _PPM_PARSE_FREQ=$_pfreq
   return 0
 }
 
@@ -669,11 +986,10 @@ ppm_read_max() {
   [ -r "$PPM_MAX" ] || return 1
   _prd_out=''
   while IFS= read -r _prd_line || [ -n "$_prd_line" ]; do
-    _prd_pair=$(ppm_parse_line "$_prd_line") || continue
-    _prd_i=${_prd_pair%% *}
-    _prd_v=${_prd_pair#* }
-    if [ "$_prd_i" = "$_prd_idx" ]; then
-      _prd_out=$_prd_v
+    _PPM_PARSE_IDX=''; _PPM_PARSE_FREQ=''
+    ppm_parse_line "$_prd_line" || continue
+    if [ "$_PPM_PARSE_IDX" = "$_prd_idx" ]; then
+      _prd_out=$_PPM_PARSE_FREQ
       break
     fi
   done < "$PPM_MAX" 2>/dev/null
@@ -878,7 +1194,8 @@ dmps() {
 
 # 纯 sysfs 快速亮屏检测（零 dumpsys / 零 Binder，供息屏分片唤醒专用）
 screen_state_fast() {
-  for f in /sys/class/backlight/panel0-backlight/brightness \
+  for f in /sys/class/mi_display/disp-DSI-0/brightness_clone \
+           /sys/class/backlight/panel0-backlight/brightness \
            /sys/class/backlight/panel0-backlight/actual_brightness \
            /sys/class/leds/lcd-backlight/brightness \
            /sys/class/backlight/*/brightness \

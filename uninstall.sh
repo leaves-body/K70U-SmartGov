@@ -228,20 +228,50 @@ else
   fi
 fi
 
+# ZRAM swappiness 独立于 Joyose：无论 Joyose 是否曾被抑制，卸载时都尝试精确恢复。
+if [ -f "$RUNDIR/zram.applied" ]; then
+  _zram_bak="$RUNDIR/zram.swappiness.bak"
+  _zram_orig=$(cat "$_zram_bak" 2>/dev/null | tr -d '\r\n')
+  case "$_zram_orig" in ''|*[!0-9]*) _zram_orig='' ;; esac
+  if [ -n "$_zram_orig" ] && [ -w /proc/sys/vm/swappiness ]; then
+    printf '%s\n' "$_zram_orig" > /proc/sys/vm/swappiness 2>/dev/null
+    _zram_after=$(cat /proc/sys/vm/swappiness 2>/dev/null | tr -d '\r\n')
+    if [ "$_zram_after" = "$_zram_orig" ]; then
+      rm -f "$RUNDIR/zram.applied" "$_zram_bak" 2>/dev/null
+    else
+      _restore_pending=1
+    fi
+  else
+    _restore_pending=1
+  fi
+fi
+
+# 独立标记不依赖 Joyose 抑制状态，避免条件嵌套造成卸载残留。
+rm -rf "$RUNDIR/apply.lock" "$RUNDIR/config.lock" "$RUNDIR/scened.lock" 2>/dev/null
+rm -f "$RUNDIR/fast_chg.active" "$RUNDIR/anim_scale.applied" "$RUNDIR/scan_tweak.applied" \
+      "$RUNDIR/bypass_chg.active" "$RUNDIR/ddr_floor.active" "$RUNDIR/ktrace.applied" \
+      "$RUNDIR/hyperos_link.active" "$RUNDIR/fg_probe.ts" "$RUNDIR/fg_probe.val" "$RUNDIR/gpu_ref.cache" 2>/dev/null
+
 # 若正常恢复或兜底恢复仍留下归属记录，保留快照与记录，避免卸载时丢失恢复依据。
 for _mf in "$RUNDIR"/mine.ppm_* "$RUNDIR"/mine.cpu_*; do
   [ -f "$_mf" ] && _restore_pending=1
 done
 if [ "$_restore_pending" -eq 1 ]; then
   rm -f "$RUNDIR/settings.bak" "$RUNDIR/scened.pid" "$RUNDIR/disabled" \
-        "$RUNDIR/boot_count" "$RUNDIR/refresh.stamp" "$RUNDIR/gpu.state" \
-        "$RUNDIR/bypass.state" "$RUNDIR/nodes.state" 2>/dev/null
+        "$RUNDIR/user.disabled" "$RUNDIR/guard.disabled" "$RUNDIR/boot_count" \
+        "$RUNDIR/boot.post_fs_id" "$RUNDIR/boot.service_id" "$RUNDIR/boot.completed_id" \
+        "$RUNDIR/boot.applied_id" "$RUNDIR/boot.stage" "$RUNDIR/last_apply.ok" \
+        "$RUNDIR/refresh.stamp" "$RUNDIR/gpu.state" "$RUNDIR/bypass.state" \
+        "$RUNDIR/nodes.state" "$RUNDIR/state" "$RUNDIR/scene" 2>/dev/null
   echo "[$(date '+%m-%d %H:%M:%S')] [uninstall] 部分恢复未确认，已保留 backup.tsv / ppm.saved / mine.* 供排查" >> "$RUNDIR/log/module.log" 2>/dev/null
 else
   rm -f "$RUNDIR/backup.tsv" "$RUNDIR/settings.bak" "$RUNDIR/scened.pid" \
-        "$RUNDIR/disabled" "$RUNDIR/boot_count" "$RUNDIR/refresh.stamp" \
-        "$RUNDIR/gpu.state" "$RUNDIR/bypass.state" "$RUNDIR/ppm.saved" \
-        "$RUNDIR/nodes.state" "$RUNDIR"/mine.* 2>/dev/null
+        "$RUNDIR/disabled" "$RUNDIR/user.disabled" "$RUNDIR/guard.disabled" \
+        "$RUNDIR/boot_count" "$RUNDIR/boot.post_fs_id" "$RUNDIR/boot.service_id" \
+        "$RUNDIR/boot.completed_id" "$RUNDIR/boot.applied_id" "$RUNDIR/boot.stage" \
+        "$RUNDIR/last_apply.ok" "$RUNDIR/refresh.stamp" "$RUNDIR/gpu.state" \
+        "$RUNDIR/bypass.state" "$RUNDIR/ppm.saved" "$RUNDIR/nodes.state" \
+        "$RUNDIR/state" "$RUNDIR/scene" "$RUNDIR"/mine.* 2>/dev/null
   echo "[$(date '+%m-%d %H:%M:%S')] [uninstall] 已还原可确认归属的改动" >> "$RUNDIR/log/module.log" 2>/dev/null
 fi
 exit 0

@@ -66,7 +66,7 @@ with temporary root.
 
 ## Install
 
-1. Download `K70U-SmartGov-v2.1.6.zip` from the Releases page
+1. Download `K70U-SmartGov-v2.2.2.zip` from the Releases page
 2. Open Magisk / KernelSU / APatch → Modules → Install from storage, pick the ZIP
 3. Reboot — **no configuration needed**, the module starts working automatically
 4. Open the WebUI from your module manager to view live status and tweak settings
