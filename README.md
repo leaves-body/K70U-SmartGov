@@ -87,8 +87,6 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 - **调度模块**：[K70U-SmartGov-module.zip](https://github.com/leaves-body/K70U-SmartGov/releases/latest/download/K70U-SmartGov-module.zip) —— 直链下载，永远指向最新版
 - **管理器 App**：[SmartGov-Manager-app.apk](https://github.com/leaves-body/K70U-SmartGov/releases/latest/download/SmartGov-Manager-app.apk) —— 直链下载，Android 8.0+
-- 其他网盘镜像（夸克 / 123 云盘等）见官网 [下载资源](https://leaves-body.github.io/K70U-SmartGov/#download)
-
 ---
 
 ## 刷入方法
