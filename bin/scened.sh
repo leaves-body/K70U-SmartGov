@@ -14,22 +14,49 @@ CTL="$MODDIR/ctl.sh"
 # v2.2.2：启动前先校验停用标记，避免停用状态下仍等待开机或创建锁
 module_disabled && exit 0
 
+# v2.2.6：非目标机型不启动守护（所有场景写入一并跳过）
+if ! device_ok; then
+  slog "机型不匹配，场景守护退出（未写入任何参数）"
+  exit 0
+fi
+
 # --- 严格原子单实例（杜绝多守护并发打架）---
 LOCKD=$RUNDIR/scened.lock
+_scened_alive() {
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null && [ -r "/proc/$1/cmdline" ] && \
+    tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash) .*scened\.sh( |$)'
+}
 if ! mkdir "$LOCKD" 2>/dev/null; then
-  old=$(head -n 1 "$PIDF" 2>/dev/null | tr -cd '0-9')
-  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null && \
-     [ -r "/proc/$old/cmdline" ] && tr '\0' ' ' < "/proc/$old/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash) .*scened\.sh( |$)'; then
-    exit 0
-  fi
+  _tries=0
+  while [ "$_tries" -lt 20 ]; do
+    old=$(head -n 1 "$LOCKD/pid" 2>/dev/null | tr -cd '0-9')
+    [ -n "$old" ] || old=$(head -n 1 "$PIDF" 2>/dev/null | tr -cd '0-9')
+    if [ -n "$old" ]; then
+      _scened_alive "$old" && exit 0
+      break
+    fi
+    _lm=$(stat -c %Y "$LOCKD" 2>/dev/null)
+    _ln=$(date +%s 2>/dev/null)
+    case "$_lm:$_ln" in
+      *[!0-9:]*) break ;;
+      *) [ $((_ln - _lm)) -ge 3 ] && break ;;
+    esac
+    sleep 0.1
+    _tries=$((_tries + 1))
+  done
+  old=$(head -n 1 "$LOCKD/pid" 2>/dev/null | tr -cd '0-9')
+  [ -n "$old" ] || old=$(head -n 1 "$PIDF" 2>/dev/null | tr -cd '0-9')
+  _scened_alive "$old" && exit 0
   rmdir "$LOCKD" 2>/dev/null
   mkdir "$LOCKD" 2>/dev/null || exit 0
 fi
+printf '%s\n' "$$" > "$LOCKD/pid" 2>/dev/null || { rmdir "$LOCKD" 2>/dev/null; exit 0; }
 printf '%s\n' "$$" > "$PIDF" 2>/dev/null
 _scened_cleanup() {
   _cur_pid=$(head -n 1 "$PIDF" 2>/dev/null | tr -cd '0-9')
-  if [ "$_cur_pid" = "$$" ] || [ -z "$_cur_pid" ]; then
-    rm -f "$PIDF" 2>/dev/null
+  _lock_pid=$(head -n 1 "$LOCKD/pid" 2>/dev/null | tr -cd '0-9')
+  if [ "$_cur_pid" = "$$" ] || [ "$_lock_pid" = "$$" ] || { [ -z "$_cur_pid" ] && [ -z "$_lock_pid" ]; }; then
+    rm -f "$PIDF" "$LOCKD/pid" 2>/dev/null
     rmdir "$LOCKD" 2>/dev/null
   fi
 }
@@ -80,41 +107,6 @@ pkg_alive() {
     pidof "$1" >/dev/null 2>&1 && return 0
   fi
   ps -A -o ARGS 2>/dev/null | grep -Fqx "$1"
-}
-
-# 无 LSPosed 兜底预筛：先用单次 ps 查已配置包名/游戏包名是否有活进程，没有则跳过 dumpsys
-candidate_alive() {
-  _ca_list=''
-  if is_on "$(cfg_get GAME_BOOST 1)"; then
-    _ca_list=$(cfg_get GAME_PKGS '')
-    if [ -f "$RUNDIR/game_pkgs.txt" ]; then
-      _ca_extra=$(tr '\n' ',' < "$RUNDIR/game_pkgs.txt" | tr -d '\r')
-      _ca_list="${_ca_list},${_ca_extra}"
-    fi
-  fi
-  if [ -f "$APPCFG" ]; then
-    _ca_app=$(awk -F'=' '/^[[:space:]]*#/ || /^[[:space:]]*$/ {next} $2 ~ /^(performance|balanced|powersave)(:[0-9]+)?$/ {printf "%s,", $1}' "$APPCFG" 2>/dev/null | tr -d '\r ')
-    _ca_list="${_ca_list},${_ca_app}"
-  fi
-  [ -n "$(printf '%s' "$_ca_list" | tr -d ', 	
-')" ] || return 1
-  _ca_ps=$(ps -A -o ARGS 2>/dev/null)
-  [ -n "$_ca_ps" ] || return 0
-  printf '%s\n' "$_ca_ps" | awk -v list="$_ca_list" '
-    BEGIN {
-      n = split(list, a, ",")
-      for (i = 1; i <= n; i++) {
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i])
-        if (a[i] != "") want[a[i]] = 1
-      }
-    }
-    {
-      p = $1
-      sub(/:.*/, "", p)
-      if (p in want) { found = 1; exit 0 }
-    }
-    END { exit (found ? 0 : 1) }
-  '
 }
 
 fg_pkg() {
@@ -260,11 +252,11 @@ bypass_chg_tick() {
   fi
   _bc_on=$(cfg_get BYPASS_CHARGE 0)
   _bc_lim=$(num "$(cfg_get CHARGE_LIMIT_PCT 0)")
-  case "$_bc_chg" in Charging|charging|Full|full) ;; *)
+  if ! is_plugged "$_bc_chg"; then
     bypass_chg_hot=0
     bypass_write_state 0
-    return 0 ;;
-  esac
+    return 0
+  fi
   _want_bp=0
   if is_on "$_bc_on" && [ "${_bc_game:-0}" = "1" ]; then
     _want_bp=1
@@ -290,14 +282,11 @@ fast_chg_tick() {
     fast_chg_restore
     return 0
   fi
-  case "$_fc_chg" in
-    Charging|charging) ;;
-    *)
-      fast_chg_hot=0
-      fast_chg_restore
-      return 0
-      ;;
-  esac
+  if ! is_plugged "$_fc_chg"; then
+    fast_chg_hot=0
+    fast_chg_restore
+    return 0
+  fi
   if [ "$_fc_game" = "1" ]; then
     fast_chg_hot=0
     fast_chg_restore
@@ -337,6 +326,19 @@ is_charging() {
   esac
 }
 
+# v2.2.6：是否接入电源（不再只看 battery status）。
+# input_suspend/charge_disable 暂停充电时 status 可能变成 Not charging/Discharging，
+# 只看 status 会让旁路/充电上限在阈值附近反复通断。
+is_plugged() {
+  is_charging "$1" && return 0
+  for f in /sys/class/power_supply/usb/online /sys/class/power_supply/ac/online /sys/class/power_supply/wireless/online; do
+    [ -r "$f" ] || continue
+    IFS= read -r _pl < "$f" 2>/dev/null || continue
+    [ "${_pl%%$'\r'*}" = "1" ] && return 0
+  done
+  return 1
+}
+
 # decide 直接写全局 TARGET
 decide() {
   TARGET=balanced
@@ -352,27 +354,38 @@ decide() {
   allh=$(num "$(cfg_get HARD_THERMAL_ALL_C 100)")
   if [ "$allh" -gt 0 ] && [ "$t_hard" -ge "$allh" ]; then TARGET=powersave; REASON=hotall; return 0; fi
 
-  # 1b) CPU 口径硬温控（带 3°C 回差防抖）
+  # 充电辅助（恒温快充/旁路供电）先执行，保证手动锁档时也能正常响应旁路与充电上限
+  is_game_pre=0
+  [ "$scr" = "on" ] && { [ "$fg_rule" = "performance" ] || [ "$game_hold" -gt 0 ] || [ "$locked_target" = "performance" ]; } && is_game_pre=1
+  fast_chg_tick "$chg" "$t_batt" "$is_game_pre"
+  bypass_chg_tick "$chg" "$cap" "$is_game_pre"
+
+  # 1b) CPU 口径硬温控（带 3°C 回差防抖；手动锁档亦受硬温控与充电温控保护防过热）
   #     根因修复（v2.0.2）：旧版拿 t_hard（全量传感器，含 5G modem PA/充电IC）跟 80°C 比——
   #     PA 在 5G 下常年 80°C+，导致亮屏后每 tick 被拍回省电（切不回均衡）、
   #     卡省电档任务拖长平均功耗反升。现在只看 CPU/SoC/GPU 口径（t_cpu）。
   #     游戏中放宽到 HARD_THERMAL_GAME_C + 退出后 60s 宽限（防阈值跳变误触发）
   hard=$(num "$(cfg_get HARD_THERMAL_C 85)")
+  _now_s=$(date +%s 2>/dev/null)
+  case "$_now_s" in ''|*[!0-9]*) _now_s=0 ;; esac
   if [ "$game_hold" -gt 0 ]; then
-    gh_cool=4
+    [ "$_now_s" -gt 0 ] && last_game_ts=$_now_s
     gh=$(num "$(cfg_get HARD_THERMAL_GAME_C 90)")
     [ "$gh" -gt 0 ] && hard=$gh
-  elif [ "${gh_cool:-0}" -gt 0 ]; then
-    gh_cool=$((gh_cool - 1))
+  elif [ "${last_game_ts:-0}" -gt 0 ] && [ "$_now_s" -gt 0 ] && [ $((_now_s - last_game_ts)) -lt 60 ]; then
+    # 退出游戏后按真实时间保持 60s 放宽，不再按 tick 数（POLL_SCREEN_ON 可变）
     gh=$(num "$(cfg_get HARD_THERMAL_GAME_C 90)")
     [ "$gh" -gt 0 ] && hard=$gh
   fi
   if [ "$hard" -gt 0 ]; then
-    if [ "$t_cpu" -ge "$hard" ]; then
-      hard_hot=1
-    elif [ "$t_cpu" -le $((hard - 3)) ]; then
-      hard_hot=0
+    if [ "${t_valid:-0}" = "1" ] && [ "$t_cpu" -ge 0 ]; then
+      if [ "$t_cpu" -ge "$hard" ]; then
+        hard_hot=1
+      elif [ "$t_cpu" -le $((hard - 3)) ]; then
+        hard_hot=0
+      fi
     fi
+    # v2.2.5: t_valid=0 时绝不清除已有 hard_hot 闩锁
     if [ "${hard_hot:-0}" = "1" ]; then TARGET=powersave; REASON=hot; return 0; fi
   else
     hard_hot=0
@@ -382,20 +395,22 @@ decide() {
   #    (CPU 50%/GPU 55%)，120 帧游戏被压到 60 上下（v2.0.15 修复）。
   #    游戏中改为 game_sustain 温和限频；电池 >=CHG_THERMAL_GAME_C(默认50)
   #    仍进 sustain，>=55°C 真危险才进省电档。非游戏保持原保护不变。
-  is_game_pre=0
-  [ "$scr" = "on" ] && { [ "$fg_rule" = "performance" ] || [ "$game_hold" -gt 0 ]; } && is_game_pre=1
-  fast_chg_tick "$chg" "$t_batt" "$is_game_pre"
-  bypass_chg_tick "$chg" "$cap" "$is_game_pre"
   cth=$(num "$(cfg_get CHG_THERMAL_C 46)")
-  if [ "$cth" -gt 0 ] && is_charging "$chg"; then
-    if [ "$t_batt" -ge "$cth" ]; then
-      chg_hot=1
-    elif [ "$t_batt" -le $((cth - 2)) ]; then
-      chg_hot=0
+  if [ "$cth" -gt 0 ] && is_plugged "$chg"; then
+    if [ "${t_batt_valid:-0}" = "1" ]; then
+      if [ "$t_batt" -ge "$cth" ]; then
+        chg_hot=1
+      elif [ "$t_batt" -le $((cth - 2)) ]; then
+        chg_hot=0
+      fi
     fi
     if [ "${chg_hot:-0}" = "1" ]; then
       _ctg=$(num "$(cfg_get CHG_THERMAL_GAME_C 50)")
       [ "$_ctg" -le 0 ] && _ctg=50
+      if [ "${t_batt_valid:-0}" != "1" ]; then
+        # 无法确认电池温度时保持保守保护，绝不按“冷”处理
+        TARGET=powersave; REASON=chgheat_unknown; return 0
+      fi
       if [ "$is_game_pre" = "1" ] && [ "$t_batt" -lt $((_ctg + 5)) ] && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
         TARGET=game_sustain; REASON=chgheat_game; return 0
       fi
@@ -408,25 +423,30 @@ decide() {
   # 普通温度保护回差（4°C）：提前计算，供手动锁档与自动场景共享，避免 77↔78°C 震荡切档
   guard=$(num "$(cfg_get THERMAL_GUARD_C 78)")
   if [ "$guard" -gt 0 ]; then
-    if [ "$t_cpu" -ge "$guard" ]; then guard_hot=1
-    elif [ "$t_cpu" -le $((guard - 4)) ]; then guard_hot=0
+    if [ "${t_valid:-0}" = "1" ] && [ "$t_cpu" -ge 0 ]; then
+      if [ "$t_cpu" -ge "$guard" ]; then guard_hot=1
+      elif [ "$t_cpu" -le $((guard - 4)) ]; then guard_hot=0
+      fi
     fi
+    # v2.2.5: t_valid=0 时绝不清除已有 guard_hot 闩锁
   else
     guard_hot=0
   fi
 
-  # 游戏电池温度前置稳帧门（2°C 回差）：在撞上 43-44°C 原厂强降频墙前提前温和控功耗稳帧
-  gbs=$(num "$(cfg_get GAME_BATT_SUSTAIN_C 41)")
+  # 游戏电池温度前置稳帧门（2°C 回差，默认 46°C 触发 / 44°C 退出）
+  gbs=$(num "$(cfg_get GAME_BATT_SUSTAIN_C 46)")
   if [ "$gbs" -gt 0 ]; then
-    if [ "$t_batt" -ge "$gbs" ]; then batt_sustain_hot=1
-    elif [ "$t_batt" -le $((gbs - 2)) ]; then batt_sustain_hot=0
+    if [ "${t_batt_valid:-0}" = "1" ]; then
+      if [ "$t_batt" -ge "$gbs" ]; then batt_sustain_hot=1
+      elif [ "$t_batt" -le $((gbs - 2)) ]; then batt_sustain_hot=0
+      fi
     fi
   else
     batt_sustain_hot=0
   fi
 
-  # 手动锁档也不能绕过温度保护；硬温控与充电电池保护已在上方优先执行。
-  # v2.1.1：复用 guard_hot 4°C 回差防抖；手锁 performance 过热先走温和 game_sustain。
+  # 手动锁档同样受温度保护约束（硬温控与充电温控已在上方优先执行）；
+  # 手锁 performance 达 78°C CPU 或 46°C 电池时先走温和 game_sustain 而不是骤降 powersave。
   if [ -n "$locked_target" ]; then
     if [ "${guard_hot:-0}" = "1" ] && [ "$locked_target" != "powersave" ]; then
       if [ "$locked_target" = "performance" ] && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
@@ -434,9 +454,14 @@ decide() {
       fi
       TARGET=powersave; REASON=heat_locked; return 0
     fi
-    # 电池前置稳帧门同样约束手动 performance 锁（与 guard_hot 口径一致，只温和降档不进 powersave）
     if [ "${batt_sustain_hot:-0}" = "1" ] && [ "$locked_target" = "performance" ] && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
       TARGET=game_sustain; REASON=game_thermal; return 0
+    fi
+    if [ "${t_valid:-0}" != "1" ] && [ "$locked_target" = "performance" ]; then
+      if is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
+        TARGET=game_sustain; REASON=sensor_unknown; return 0
+      fi
+      TARGET=balanced; REASON=sensor_unknown; return 0
     fi
     TARGET=$locked_target; REASON=locked; return 0
   fi
@@ -446,7 +471,20 @@ decide() {
   is_game=0
   [ "$scr" = "on" ] && { [ "$fg_rule" = "performance" ] || [ "$game_hold" -gt 0 ]; } && is_game=1
   if [ "$is_game" = "1" ]; then
-    if { [ "${guard_hot:-0}" = "1" ] || [ "${batt_sustain_hot:-0}" = "1" ]; } && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
+    if [ "${t_valid:-0}" != "1" ]; then
+      if is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
+        TARGET=game_sustain; REASON=sensor_unknown; return 0
+      fi
+      TARGET=balanced; REASON=sensor_unknown; return 0
+    fi
+    if [ "${guard_hot:-0}" = "1" ]; then
+      if is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
+        TARGET=game_sustain; REASON=game_thermal; return 0
+      fi
+      # 关闭稳帧档后，普通温度保护阈值仍必须优先于游戏性能档
+      TARGET=powersave; REASON=game_heat; return 0
+    fi
+    if [ "${batt_sustain_hot:-0}" = "1" ] && is_on "$(cfg_get GAME_SUSTAIN_ENABLE 1)"; then
       TARGET=game_sustain; REASON=game_thermal; return 0
     fi
     TARGET=performance; REASON=game; return 0
@@ -461,7 +499,7 @@ decide() {
   fi
 
   # 5) 充电
-  if is_charging "$chg"; then
+  if is_plugged "$chg"; then
     if is_on "$(cfg_get DEV_MODE 0)" && is_on "$(cfg_get FAST_CHG_ENABLE 0)" && [ "${fast_chg_active:-0}" = "1" ] && [ "${fast_chg_hot:-0}" = "0" ]; then
       TARGET=powersave; REASON=fastchg; return 0
     fi
@@ -505,13 +543,14 @@ shutdown_restore() {
   slog "检测到模块停用，还原全部改动后守护退出"
   fast_chg_restore
   bypass_write_state 0
-  if [ -f "$RUNDIR/joyose.suppressed" ]; then
-    cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
-    cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
-    rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+  # v2.2.6：不再在此处无条件写 joyose allow（会覆盖用户原值并把精确还原变成“让位”）。
+  # 统一交给 restore_all -> restore_settings -> joyose_restore_common 按 orig/written 归属还原。
+  if restore_all >/dev/null 2>&1; then
+    rm -f "$RUNDIR/refresh.stamp" "$RUNDIR/gpu.state" 2>/dev/null
+  else
+    slog "停用还原未完全成功，保留 refresh.stamp / gpu.state / settings.bak 等恢复依据"
   fi
-  restore_all >/dev/null 2>&1
-  rm -f "$RUNDIR/refresh.stamp" "$RUNDIR/gpu.state" "$PIDF" 2>/dev/null
+  rm -f "$PIDF" 2>/dev/null
   exit 0
 }
 
@@ -523,9 +562,14 @@ last=''
 game_hold=0
 fg=''
 fg_rule=''
-t_cpu=0
+t_cpu=-1
 t_hard=0
 t_batt=0
+t_batt_valid=0
+t_valid=0
+last_game_ts=0
+t_zone=none
+_sensor_warned=0
 chg_hot=0
 guard_hot=0
 batt_sustain_hot=0
@@ -541,6 +585,17 @@ while :; do
 
   # 每轮重读配置：WebUI/ctl.sh 改配置后立即生效，不再残留旧的 BYPASS_CHG 等值
   cfg_load
+  if ! is_on "$(cfg_get SCENE_ENABLE 1)"; then
+    # v2.2.6：场景引擎关闭后固定到 PROFILE 档并退出，不再继续自动切档
+    _fixed_prof=$(cfg_get PROFILE auto)
+    case "$_fixed_prof" in
+      balanced|powersave|performance) ;;
+      *) _fixed_prof=balanced ;;
+    esac
+    sh "$CTL" apply "$_fixed_prof" >/dev/null 2>&1 || true
+    slog "SCENE_ENABLE=0，已应用固定档位($_fixed_prof)并退出"
+    exit 0
+  fi
   GSTICK=$(num "$(cfg_get GAME_STICKY_S 60)")
   [ "$GSTICK" -lt 0 ] && GSTICK=0
   REAP=$(num "$(cfg_get REAPPLY_TICKS 20)")
@@ -560,17 +615,37 @@ while :; do
 
   # 温度：每 tick 单次遍历采样（<5ms）。绝不能只在亮屏采——
   # 否则息屏期间 t_cpu 冻结在睡前高温旧值，早晨被闩锁卡死在省电档（v1.1.3 根因修复）
-  tr_out=$(temp_report)
-  t_cpu=$(num "${tr_out%% *}")
-  temp_trend=stable
-  if [ "${prev_cpu:-0}" -gt 0 ] && [ "$t_cpu" -gt 0 ]; then
-    if [ "$t_cpu" -ge $((prev_cpu + 2)) ]; then temp_trend=rising
-    elif [ "$t_cpu" -le $((prev_cpu - 2)) ]; then temp_trend=falling
+  tr_out=$(temp_report_detail)
+  set -- $tr_out
+  t_cpu=${1:--1}
+  t_hard=$(num "${2:-0}")
+  t_valid=$(num "${3:-0}")
+  t_zone=${4:-none}
+  case "$t_cpu" in
+    -1) t_valid=0 ;;
+    ''|*[!0-9]*) t_cpu=-1; t_valid=0 ;;
+  esac
+  if [ "$t_valid" = "1" ] && [ "$t_cpu" -gt 0 ]; then
+    temp_trend=stable
+    if [ "${prev_cpu:-0}" -gt 0 ]; then
+      if [ "$t_cpu" -ge $((prev_cpu + 2)) ]; then temp_trend=rising
+      elif [ "$t_cpu" -le $((prev_cpu - 2)) ]; then temp_trend=falling
+      fi
+    fi
+    prev_cpu=$t_cpu
+    if [ "${_sensor_warned:-0}" = "1" ]; then
+      _sensor_warned=0
+      slog "CPU 温度传感器已恢复: ${t_cpu}C (zone=$t_zone)"
+    fi
+  else
+    temp_trend=unknown
+    if [ "${_sensor_warned:-0}" != "1" ]; then
+      _sensor_warned=1
+      slog "CPU 温度传感器不可用(zone=$t_zone)，保留现有温控闩锁并阻止激进拉升"
     fi
   fi
-  [ "$t_cpu" -gt 0 ] && prev_cpu=$t_cpu
-  t_hard=$(num "${tr_out##* }")
   t_batt=$(num "$(batt_temp_c)")
+  if batt_temp_valid; then t_batt_valid=1; else t_batt_valid=0; fi
 
   # 前台应用与分应用策略
   if [ "$scr" = "on" ]; then
@@ -579,8 +654,9 @@ while :; do
     if [ -n "$fg" ]; then
       fgsrc=lsp
       fg_rule=$(app_rule "$fg" 2>/dev/null)
-      # 若 LSP 残留包名命中游戏档但进程已被系统杀死（如息屏后台清理后解锁），降级回 dumpsys 核实
-      if [ "$fg_rule" = "performance" ] && ! pkg_alive "$fg"; then
+      # v2.2.4：若 LSP 残留包名命中任意分应用档位/刷新率规则但进程已被杀，降级回 dumpsys 核实
+      _lsp_hz=$(app_hz_rule "$fg" 2>/dev/null)
+      if { [ -n "$fg_rule" ] || [ -n "$_lsp_hz" ]; } && ! pkg_alive "$fg"; then
         fg=''
         fg_rule=''
       fi
@@ -609,7 +685,7 @@ while :; do
   target=$TARGET
 
   # 息屏轻量 Doze 维护（可选，冷却 7200s）
-  if [ "$scr" = "off" ] && is_on "$(cfg_get SCREEN_OFF_MAINT 0)" && ! is_charging "$chg"; then
+  if [ "$scr" = "off" ] && is_on "$(cfg_get SCREEN_OFF_MAINT 0)" && ! is_plugged "$chg"; then
     now_s=$(date +%s 2>/dev/null)
     case "$now_s" in ''|*[!0-9]*) now_s=0 ;; esac
     if [ "$now_s" -gt 0 ] && [ $((now_s - last_maint)) -ge 7200 ]; then
@@ -632,6 +708,8 @@ while :; do
       printf 'battery=%s\n' "$cap"
       printf 'charging=%s\n' "$chg"
       printf 'temp=%s\n' "$t_cpu"
+      printf 'temp_valid=%s\n' "$t_valid"
+      printf 'temp_zone=%s\n' "$t_zone"
       printf 'temp_hard=%s\n' "$t_hard"
       printf 'temp_batt=%s\n' "$t_batt"
       printf 'foreground=%s\n' "${fg:-none}"
@@ -642,7 +720,7 @@ while :; do
       printf 'game_hold=%s\n' "$game_hold"
       printf 'locked=%s\n' "$(cfg_get PROFILE auto)"
       printf 'reason=%s\n' "${REASON:-auto}"
-      case "$REASON" in hot|hotall|heat|heat_locked|chgheat) _thstate=protection ;; game_thermal) _thstate=game_sustain ;; *) _thstate=normal ;; esac
+      case "$REASON" in hot|hotall|heat|heat_locked|chgheat|chgheat_unknown|game_heat) _thstate=protection ;; game_thermal|chgheat_game) _thstate=game_sustain ;; sensor_unknown) _thstate=sensor_unknown ;; *) _thstate=normal ;; esac
       printf 'smartgov_thermal_state=%s\n' "$_thstate"
       printf 'temp_trend=%s\n' "$temp_trend"
       printf 'updated=%s\n' "$(date '+%m-%d %H:%M:%S')"
@@ -686,8 +764,11 @@ while :; do
     _app_hz=$(app_hz_rule "$fg" 2>/dev/null)
     if [ -n "$_app_hz" ]; then
       _eff_hz=$_app_hz
-    elif { [ "$target" = "performance" ] || [ "$target" = "game_sustain" ]; } && is_on "$(cfg_get GAME_SF_LOCK 0)"; then
-      _eff_hz=$(num "$(cfg_get PERF_LOCK_HZ 0)")
+    elif is_on "$(cfg_get GAME_SF_LOCK 0)"; then
+      _rl_scope=$(cfg_get REFRESH_LOCK_SCOPE game)
+      if [ "$_rl_scope" = "global" ] || [ "$target" = "performance" ] || [ "$target" = "game_sustain" ]; then
+        _eff_hz=$(num "$(cfg_get PERF_LOCK_HZ 0)")
+      fi
     fi
   fi
   if [ "$_eff_hz" -ge 60 ] && [ "$_eff_hz" -le 165 ]; then
@@ -704,17 +785,26 @@ while :; do
   if [ "$scr" = "on" ]; then
     iv=$(num "$(cfg_get POLL_SCREEN_ON 15)")
     [ "$iv" -lt 5 ] && iv=15
-    if [ "$game_hold" -gt 0 ] && { [ "$target" = "performance" ] || [ "$target" = "game_sustain" ]; }; then
+    if { [ "$_eff_hz" -ge 60 ] && [ "$_eff_hz" -le 165 ]; } || { [ "$game_hold" -gt 0 ] && { [ "$target" = "performance" ] || [ "$target" = "game_sustain" ]; }; }; then
+      # v2.2.4：分应用刷新率锁生效时缩短检查步长至 3s，切出应用立即跳出释放围栏，避免继续重申旧 Hz；
+      # 且 <=60Hz 降刷省电场景无需每片重申围栏子进程，减少刷视频唤醒开销
+      _slice_cap=5
+      [ -n "$_app_hz" ] && _slice_cap=3
       left=$iv
       while [ "$left" -gt 0 ]; do
         step=$left
-        [ "$step" -gt 6 ] && step=6
+        [ "$step" -gt "$_slice_cap" ] && step=$_slice_cap
         sleep "$step"
         left=$((left - step))
         slept=$((slept + step))
         module_disabled && shutdown_restore
         [ "$(screen_state_fast)" != "on" ] && [ "$(screen_state)" != "on" ] && break
-        if [ "$_eff_hz" -ge 60 ] && [ "$_eff_hz" -le 165 ]; then
+        if [ -n "$fg" ] && [ -n "$_app_hz" ]; then
+          ! pkg_alive "$fg" && break
+          _fg_now=$(fg_pkg 2>/dev/null)
+          [ -n "$_fg_now" ] && [ "$_fg_now" != "$fg" ] && break
+        fi
+        if [ "$_eff_hz" -gt 60 ] && [ "$_eff_hz" -le 165 ]; then
           if [ "$fg_rule" = "performance" ]; then
             sh "$CTL" fence full "$_eff_hz" >/dev/null 2>&1
           else

@@ -20,7 +20,7 @@
     <a href="https://github.com/leaves-body/K70U-SmartGov/issues"><img alt="issues" src="https://img.shields.io/github/issues/leaves-body/K70U-SmartGov?label=issues&color=2f3640&labelColor=555" /></a>
     <img alt="android" src="https://img.shields.io/badge/Android-14%2B-3ddc84?labelColor=555" />
     <img alt="root" src="https://img.shields.io/badge/Magisk%20KernelSU%20APatch-8b5cf6?labelColor=555" />
-    <img alt="version" src="https://img.shields.io/badge/version-v2.2.2-3277f6?labelColor=555" />
+    <img alt="version" src="https://img.shields.io/badge/version-v2.3.0-3277f6?labelColor=555" />
   </p>
 </div>
 
@@ -44,8 +44,8 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 | **智能场景调度** | 三档自动切换 + 分应用策略，识别游戏 / 日常 / 息屏 / 夜间 / 低电量 / 过热 / 充电 |
 | **省电流畅兼得** | 日常轻负载压功耗、前台秒升频不卡顿，游戏满血输出，续航与流畅同时兼顾 |
 | **深度温控** | CPU / 电池分口径测温避免误降频，过热自动降档；充电温控（46°C 协同阈值）保护电池 |
-| **GPU 智能限频** | 省电档自动限频 55%、均衡档 85%、性能档满血，支持 MTK GED 后端 |
-| **可视化 WebUI** | 实时遥测仪表盘（频率 / 温度 / 功率 / 趋势图），夜间时段、低电量阈值等全部可视化设置 |
+| **GPU 智能限频** | 省电档自动限频 45%、均衡档 85%、性能档满血，支持 MTK GED 后端 |
+| **WebUI 轻量入口 + Manager** | 模块 WebUI 提供状态与应急入口；完整遥测、设置与诊断由 SmartGov Manager 管理器 App 提供 |
 | **安全可逆** | 全参数备份还原，开机失败 5 次自动回滚并保存现场快照，机型守卫防误刷，不动分区 |
 
 ## 它做什么
@@ -55,8 +55,8 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 | 档位 | 何时自动启用 | 主要动作 |
 |---|---|---|
 | **均衡** balanced | 日常亮屏使用 | top-app 唤醒加速（uclamp.min=32），后台组适度压制，其余保持原厂 |
-| **省电** powersave | 息屏 / 夜间 / 低电量 / CPU 或电池过热 / 省电白名单应用 | 大核封顶（**只降不升**）、升频放缓（上去慢下来快）、GPU 限频 55%、后台收小核 |
-| **性能** performance | 前台运行游戏或性能应用（含 120s 粘滞） | 解除全部封顶、uclamp 抬升、GPU 满血、A720 地板保护 |
+| **省电** powersave | 息屏 / 夜间 / 低电量 / CPU 或电池过热 / 省电白名单应用 | 大核封顶（**只降不升**）、升频放缓（上去慢下来快）、GPU 限频 45%、后台收小核 |
+| **性能** performance | 前台运行游戏或性能应用（含 60s 粘滞） | 解除全部封顶、uclamp 抬升、GPU 满血、A720 地板保护 |
 
 档位由守护进程按优先级自动判定：
 `锁定档 > 绝对温度兜底 > 游戏/性能应用 > CPU/电池温度保护 > 分应用(省电/均衡) > 充电 > 低电量 > 息屏/夜间 > 均衡`
@@ -68,13 +68,11 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 3. **与原厂温控协作**：坚持「只收紧、不放宽」——原厂温控压频时自动让位不覆盖；解除限制时只解本模块加的限制，永远不放宽原厂上限。
 4. **全程可逆**：每个节点写入前备份（PPM 兼容三种节点格式），我方写入值单独记账；`restore` 只撤自己的改动，不碰原厂设置。
 
-## WebUI 可视化
+## WebUI 轻量入口 & SmartGov Manager
 
-在模块管理器点「打开 WebUI」即可使用：
-
-- **实时遥测**：CPU 各簇频率、温度、功率、GPU 状态与趋势图（参考频率动态换算）
-- **可视化设置**：锁定档位、夜间时段、低电量阈值、分应用策略、充电时档位、充电电池过热降档、游戏稳帧参数、日志开关
-- **场景日志**：档位自动切换记录，一键导出诊断日志
+- **模块 WebUI（轻量入口）**：在模块管理器点「打开 WebUI」查看实时状态与应急操作
+- **SmartGov Manager 管理器 App（完整控制）**：实时遥测仪表盘（CPU 各簇频率 / 温度 / 功率 / GPU 趋势图）、可视化设置（锁定档位、夜间时段、低电量阈值、分应用策略、充电档位、稳帧参数、日志开关）、场景日志与一键导出诊断、开发者模式联动开关与场景预设
+- 管理器兼作 LSPosed 模块（FgHook 实时前台通道，毫秒级前台识别），未启用时自动回退系统兼容模式
 
 ## 安全机制
 
@@ -85,12 +83,20 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 ---
 
+## 下载
+
+- **调度模块**：[K70U-SmartGov-module.zip](https://github.com/leaves-body/K70U-SmartGov/releases/latest/download/K70U-SmartGov-module.zip) —— 直链下载，永远指向最新版
+- **管理器 App**：[SmartGov-Manager-app.apk](https://github.com/leaves-body/K70U-SmartGov/releases/latest/download/SmartGov-Manager-app.apk) —— 直链下载，Android 8.0+
+- 其他网盘镜像（夸克 / 123 云盘等）见官网 [下载资源](https://leaves-body.github.io/K70U-SmartGov/#download)
+
+---
+
 ## 刷入方法
 
-1. 下载 `K70U-SmartGov-v2.2.2.zip`（Releases 页）
+1. 下载最新模块 ZIP（见上方「下载」直链，或 [Releases 页](https://github.com/leaves-body/K70U-SmartGov/releases)）
 2. 打开 Magisk / KernelSU / APatch → 模块 → 从本地安装，选择 ZIP
 3. 重启完成，**无需任何设置**，模块自动开始工作
-4. 在模块管理器点「打开 WebUI」即可查看实时状态与自定义设置
+4. 在模块管理器点「打开 WebUI」查看状态与应急操作；完整设置请使用 SmartGov Manager 管理器 App
 
 > 覆盖升级直接刷入新版本 ZIP 即可，已有配置自动保留并增量迁移。
 > 停用/卸载会自动还原全部改动，不留残留。
@@ -99,7 +105,13 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 ## 更新日志
 
-### v2.2.2（当前版本）—— HyperOS 增强联动 · ZRAM 调校 · 守护与开机显示补齐
+### v2.3.0（当前版本）—— 恢复链、机型守卫、状态机与调校修复合集 · 配套 Manager v1.3.0
+- **恢复与守卫**：CPU/GPU 释放写回原值、不再越原厂上限；恢复链保留现场（4 列 `settings.bak` 精确还原、失败不删快照）；移除 Joyose 盲写、按归属还原；机型守卫全链路落实（非 rothko 只装文件不生效）；Bootloop 保护加固；不再反复覆盖用户配置。
+- **状态机与 API**：`settings` 备份/恢复闭环（区分缺失/空值/null）；刷新率还原不破坏固定 60Hz；Joyose AppOps 真实备份；温度传感器有效性校验与保守降级；节点写入统一回读；CPU 三簇严格拓扑校验；`setbatch_reload` 退出码约定（2/3/4，APPLY_ERR 如实提示「已保存未回滚」）；`SMARTGOV_API_VERSION=2` 显式契约。
+- **调校与体验**：`REFRESH_LOCK_SCOPE` 刷新率锁作用范围可选；省电档 CPU 封顶 45/50/80、GPU 省电档 45%；游戏稳帧门 41→46°C；退出分应用 60Hz 锁 ≤3 秒恢复；孤儿低刷键清理收窄到接管键；60Hz 重申仅在 >60Hz 时触发；温控映射补全（`chgheat_unknown` / `game_heat` / `sensor_unknown` 等）。
+- **配套 Manager v1.3.0**：门禁页一键打开 Root 管理器；APPLY_ERR 相位提示；GPU 临时封顶待应用标记；温控状态映射补全；FgHook 亮屏心跳；停用判定补齐；桥接安全加固。
+
+### v2.2.2 —— HyperOS 增强联动 · ZRAM 调校 · 守护与开机显示补齐
 - 新增开发者模式 HyperOS 增强联动：游戏旁路供电、充电上限保护 80/85/90/95%、性能档 `speed_mode` 与关闭智能动态刷新率、DDR 总线地板、待机内核追踪与日志降噪，关闭或卸载自动还原；新增 ZRAM 调校（swappiness 10–100），原值独立备份，停用/卸载回读校验还原。
 - 守护启动增加 PID/cmdline 确认；自动切档 `nofence` 仍下发 HyperOS / Joyose 联动，新增 `ctl.sh display` 补齐开机 framework 就绪后的刷新率策略与联动；Bootloop 回滚支持 PPM 原值 `-1`，节点原值备份改为精确匹配。配套管理器 v1.2.2：开发者模式温控 / CPU / ZRAM 子开关与一键场景预设、应用名原生读取、修复充电上限高亮与更新弹窗滚动。
 
@@ -211,7 +223,7 @@ sh /data/adb/modules/k70u_smartgov/bin/ctl.sh disable    # 停用并还原
 
 ## 常见问题
 
-- **刷入后需要设置吗？** 不需要。默认 `auto` 档全自动运行，想调参再打开 WebUI。
+- **刷入后需要设置吗？** 不需要。默认 `auto` 档全自动运行，想调参再用 SmartGov Manager。
 - **会更耗电吗？** 日常以均衡 / 省电档压功耗，前台游戏才放开满血，正常使用续航只增不减。
 - **游戏过热会怎样？** 进入 `game_sustain` 温和稳帧档（参数可配），平滑降帧不骤降；配合充电温控保护电池。
 - **出问题怎么办？** guard 开机守卫自动停用回滚（现场快照留在 `log/guard-snapshot.log`），也可 `ctl.sh restore` 一键还原，卸载不留残留。

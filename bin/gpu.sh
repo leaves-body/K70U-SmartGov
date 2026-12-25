@@ -279,6 +279,33 @@ gpu_read_cap_mhz() {
   return 0
 }
 
+# v2.2.6：从 backup.tsv 中已记录的原厂节点值推导 GPU 原厂上限（MHz）。
+# 只使用模块首次写入前的备份；取所有可读限制节点的最小值，避免升档/释放越过原厂。
+_gpu_ceiling_add() {
+  _gca=$(gpu_norm_mhz "$1" 2>/dev/null) || return 0
+  [ -n "$_gca" ] || return 0
+  if [ -z "${_gcu_min:-}" ] || [ "$_gca" -lt "$_gcu_min" ] 2>/dev/null; then
+    _gcu_min=$_gca
+  fi
+  return 0
+}
+gpu_ceiling_from_backups() {
+  _gcu_min=''
+  _gcu_o=$(node_orig "$GED_UPBOUND" 2>/dev/null) || _gcu_o=''
+  _gpu_ceiling_add "$_gcu_o"
+  _gcu_d=$(gpu_devfreq_dir)
+  if [ -n "$_gcu_d" ]; then
+    _gcu_o=$(node_orig "$_gcu_d/max_freq" 2>/dev/null) || _gcu_o=''
+    _gpu_ceiling_add "$_gcu_o"
+  fi
+  _gcu_o=$(node_orig "$GPUV2_DIR/fix_target_freq" 2>/dev/null) || _gcu_o=''
+  _gpu_ceiling_add "$_gcu_o"
+  _gcu_o=$(node_orig "$GPUV1_DIR/gpufreq_opp_freq" 2>/dev/null) || _gcu_o=''
+  _gpu_ceiling_add "$_gcu_o"
+  [ -n "$_gcu_min" ] && printf '%s' "$_gcu_min"
+  return 0
+}
+
 gpu_release() {
   _force_manual=${1:-0}
   _gmine=$(mine_get "gpu.max" 2>/dev/null) || _gmine=''
@@ -287,6 +314,7 @@ gpu_release() {
   fi
   case "$_gmine" in ''|*[!0-9]*) _gmine='' ;; esac
   if [ ! -f "$GUI" ] && [ -z "$_gmine" ]; then
+    mine_del "gpu.ceiling"
     return 0
   fi
   ok=0
@@ -317,7 +345,9 @@ gpu_release() {
       fi
     fi
     if [ "$_do" = "1" ]; then
-      if printf '%s\n' "-1/-1" > "$GPUV2_DIR/fix_target_opp_index" 2>/dev/null; then
+      _orig=$(node_orig "$GPUV2_DIR/fix_target_opp_index" 2>/dev/null) || _orig=''
+      printf '%s' "$_orig" | grep -qE '^-?[0-9]+/-?[0-9]+$' || _orig='-1/-1'
+      if printf '%s\n' "$_orig" > "$GPUV2_DIR/fix_target_opp_index" 2>/dev/null; then
         ok=1
       else
         _g_pending=1
@@ -339,9 +369,14 @@ gpu_release() {
       _g_yield=1
     fi
     if [ "$_do" = "1" ]; then
-      if printf '%s\n' "-1" > "$_f" 2>/dev/null; then
+      _orig=$(node_orig "$_f" 2>/dev/null) || _orig=''
+      case "$_orig" in
+        -1) ;;
+        ''|*[!0-9-]*) _orig='-1' ;;
+      esac
+      if w "$_f" "$_orig" 2>/dev/null; then
         ok=1
-        log gpu "release $_f"
+        log gpu "release $_f -> $_orig"
       else
         _g_pending=1
       fi
@@ -361,7 +396,11 @@ gpu_release() {
       _g_yield=1
     fi
     if [ "$_do" = "1" ]; then
-      if [ -n "$top" ]; then
+      _orig=$(node_orig "$GED_UPBOUND" 2>/dev/null) || _orig=''
+      _origm=$(gpu_norm_mhz "$_orig" 2>/dev/null) || _origm=''
+      if [ -n "$_origm" ]; then
+        if w "$GED_UPBOUND" "$_orig" 2>/dev/null; then ok=1; else _g_pending=1; fi
+      elif [ -n "$top" ]; then
         if w "$GED_UPBOUND" $((top * 1000)) 2>/dev/null; then ok=1; else _g_pending=1; fi
       else
         if rw "$GED_UPBOUND" 2>/dev/null; then ok=1; else _g_pending=1; fi
@@ -383,7 +422,11 @@ gpu_release() {
       _g_yield=1
     fi
     if [ "$_do" = "1" ]; then
-      if [ -n "$top" ]; then
+      _orig=$(node_orig "$d/max_freq" 2>/dev/null) || _orig=''
+      _origm=$(gpu_norm_mhz "$_orig" 2>/dev/null) || _origm=''
+      if [ -n "$_origm" ]; then
+        if w "$d/max_freq" "$_orig" 2>/dev/null; then ok=1; else _g_pending=1; fi
+      elif [ -n "$top" ]; then
         if w "$d/max_freq" $((top * 1000000)) 2>/dev/null; then ok=1; else _g_pending=1; fi
       else
         if rw "$d/max_freq" 2>/dev/null; then ok=1; else _g_pending=1; fi
@@ -398,8 +441,9 @@ gpu_release() {
       return 0
     fi
     mine_del "gpu.max"
+    mine_del "gpu.ceiling"
     rm -f "$GUI" 2>/dev/null
-    [ "$ok" = "1" ] && printf 'GPU 锁定已解除，满血 %sMHz，交回内核调度\n' "${top:-原值}"
+    [ "$ok" = "1" ] && printf 'GPU 锁定已解除，已恢复原厂上限（顶档 %sMHz），交回内核调度\n' "${top:-原值}"
     return 0
   fi
   warn_always "GPU 释放未完全完成（写入失败），已保留恢复记录"
@@ -408,7 +452,15 @@ gpu_release() {
 
 gpu_apply_max() {
   want=$(num "$1")
+  _src=${2:-manual}
+  _man_orig=$(num "${3-}")
+  case "$_src" in auto|manual) ;; *) _src=manual ;; esac
   [ "$want" -le 0 ] && { gpu_release; return 0; }
+  if ! device_ok; then
+    log warn "机型不匹配，跳过 GPU 写入"
+    printf '机型不匹配，未写入 GPU 参数\n' >&2
+    return 1
+  fi
   tbl=$(gpu_opp_mhz)
   if [ -z "$tbl" ]; then
     log warn "GPU: 探测不到 OPP 表，未写入"
@@ -418,29 +470,59 @@ gpu_apply_max() {
   pick=$(snap_mhz "$want" "$tbl")
   case "$pick" in ''|*[!0-9]*) return 1 ;; esac
 
-  # v2.1.6：GPU 写入前严格归属让位（原厂温控施加了更低上限时绝不顶穿）。
-  # gpu_read_cap_mhz 取全部可读限制节点的最小值 = 当前有效上限，与写入口径一致。
+  # v2.2.6：严格归属 + 原厂天花板。
+  # 1) 当前有效上限若已被原厂/其他模块改写（不等于 mine），一律让位，绝不覆盖。
+  # 2) 首次接管时记录当前有效上限作为原厂 ceiling；后续升档/手动封顶都不得超过。
   _gmine=$(mine_get "gpu.max" 2>/dev/null) || _gmine=''
   _gcur=$(gpu_read_cap_mhz 2>/dev/null) || _gcur=''
-  case "$_gcur" in
-    ''|*[!0-9]*) ;;
-    *)
-      if [ "$_gcur" -gt 0 ] && [ "$_gcur" -lt "$pick" ]; then
-        if [ -z "$_gmine" ] || [ "$_gcur" != "$_gmine" ]; then
-          warn_always "GPU 让位: 当前上限 ${_gcur}MHz 非我方记录(${_gmine:-无})且低于目标 ${pick}MHz，保持原厂限制"
-          return 0
-        fi
-      fi
-      ;;
-  esac
+  if [ -n "$_gmine" ] && [ -n "$_gcur" ] && [ "$_gcur" != "$_gmine" ]; then
+    warn_always "GPU 让位: 当前上限 ${_gcur}MHz 与我方记录 ${_gmine}MHz 不一致，保留当前状态"
+    return 0
+  fi
+  if [ -z "$_gmine" ] && [ -n "$_gcur" ]; then
+    if [ "$_gcur" -lt "$pick" ]; then
+      warn_always "GPU 让位: 当前上限 ${_gcur}MHz 低于目标 ${pick}MHz 且非我方记录，保持原厂限制"
+      return 0
+    fi
+    if [ "$_gcur" -eq "$pick" ]; then
+      log info "GPU 当前上限已等于目标 ${pick}MHz，无需写入/认领"
+      return 0
+    fi
+  fi
+
+  _gceil=$(mine_get "gpu.ceiling" 2>/dev/null) || _gceil=''
+  case "$_gceil" in ''|*[!0-9]*) _gceil='' ;; esac
+  if [ -z "$_gceil" ]; then
+    _gceil=$(gpu_ceiling_from_backups 2>/dev/null) || _gceil=''
+  fi
+  if [ -z "$_gceil" ] && [ -n "$_gmine" ]; then
+    # 旧版升级：没有 ceiling 记录时，用当前我方帽做保守天花板，避免升档顶穿原厂
+    _gceil=$_gmine
+  fi
+  if [ -z "$_gceil" ] && [ -n "$_gcur" ]; then
+    _gceil=$_gcur
+  fi
+  if [ -n "$_gceil" ] && [ "$_gceil" -gt 0 ] && [ "$pick" -gt "$_gceil" ]; then
+    _gpick=$(snap_mhz "$_gceil" "$tbl")
+    case "$_gpick" in ''|*[!0-9]*) ;; *) pick=$_gpick ;; esac
+    log info "GPU 目标受原厂上限 ${_gceil}MHz 限制，实际取 ${pick}MHz"
+  fi
+  [ -n "$_gceil" ] && [ "$_gceil" -gt 0 ] && mine_set "gpu.ceiling" "$_gceil"
 
   for fn in gpu_lock_devfreq gpu_lock_ged gpu_lock_v2 gpu_lock_v2_freq gpu_lock_v1; do
     res=$($fn "$pick" "$tbl")
     if [ -n "$res" ]; then
       mine_set "gpu.max" "$pick"
-      printf 'gpu_max=%s\nbackend=%s\nrequested=%s\nupdated=%s\n' \
-        "$pick" "$res" "$want" "$(date '+%m-%d %H:%M:%S')" > "$GUI" 2>/dev/null
-      log profile "GPU 上限 ${pick}MHz（请求 ${want}，后端 ${res}）"
+      if [ "$_src" = "manual" ]; then
+        _mmax=${_man_orig:-$pick}
+        [ -z "$_mmax" ] || [ "$_mmax" -le 0 ] 2>/dev/null && _mmax=$pick
+        printf 'gpu_max=%s\nsource=%s\nmanual_max=%s\nbackend=%s\nrequested=%s\nceiling=%s\nupdated=%s\n' \
+          "$pick" "$_src" "$_mmax" "$res" "$want" "${_gceil:-unknown}" "$(date '+%m-%d %H:%M:%S')" > "$GUI" 2>/dev/null
+      else
+        printf 'gpu_max=%s\nsource=%s\nbackend=%s\nrequested=%s\nceiling=%s\nupdated=%s\n' \
+          "$pick" "$_src" "$res" "$want" "${_gceil:-unknown}" "$(date '+%m-%d %H:%M:%S')" > "$GUI" 2>/dev/null
+      fi
+      log profile "GPU 上限 ${pick}MHz（来源 ${_src}，请求 ${want}，后端 ${res}，原厂上限 ${_gceil:-未知}）"
       printf 'GPU 上限: %s MHz（请求 %s，后端 %s）\n' "$pick" "$want" "$res"
       return 0
     fi
@@ -466,35 +548,78 @@ pct_to_mhz() {
 gpu_apply_profile() {
   p=$1
   module_disabled && return 0
-  is_on "$(cfg_get GPU_CTRL 1)" || return 0
+  if ! device_ok; then
+    log warn "机型不匹配，跳过 GPU 档位应用"
+    return 0
+  fi
+  if ! is_on "$(cfg_get GPU_CTRL 1)"; then
+    # v2.2.6：关闭 GPU 控制时释放本模块已施加的帽（仅按归属释放，不强制清他方）
+    if [ -f "$GUI" ] || mine_get "gpu.max" >/dev/null 2>&1; then
+      gpu_release
+    fi
+    return 0
+  fi
+  # v2.2.4：区分自动场景限频(auto)与用户临时手动封顶(manual)；
+  # 若用户已手动封顶，自动切档仅在需要更严格限频(如过热省电)时收紧，绝不擅自放宽或覆盖 manual 标记
+  _man_mhz=0
+  _cur_gui_max=0
+  if [ -r "$GUI" ] && grep -qx 'source=manual' "$GUI" 2>/dev/null; then
+    _cur_gui_max=$(sed -n 's/^gpu_max=//p' "$GUI" 2>/dev/null | head -n 1 | tr -cd '0-9')
+    _man_mhz=$(sed -n 's/^manual_max=//p' "$GUI" 2>/dev/null | head -n 1 | tr -cd '0-9')
+    [ -z "$_man_mhz" ] && _man_mhz=$_cur_gui_max
+    case "$_man_mhz" in ''|*[!0-9]*) _man_mhz=0 ;; esac
+    case "$_cur_gui_max" in ''|*[!0-9]*) _cur_gui_max=0 ;; esac
+  fi
+  _apply_auto_target() {
+    _tgt=$1
+    if [ "$_man_mhz" -gt 0 ]; then
+      if [ -z "$_tgt" ] || [ "$_tgt" -le 0 ] || [ "$_tgt" -ge "$_man_mhz" ]; then
+        # 若此前被省电档临时收紧过，切回高档位时恢复到用户原始手动上限 manual_max（不超手动上限、不顶穿原厂温控）
+        if [ "$_cur_gui_max" -gt 0 ] && [ "$_cur_gui_max" -lt "$_man_mhz" ]; then
+          gpu_apply_max "$_man_mhz" manual "$_man_mhz"
+          return $?
+        fi
+        return 0
+      fi
+      # 过热/省电档目标更低：临时安全收紧，同时保留原始 manual_max 与 manual 标记
+      gpu_apply_max "$_tgt" manual "$_man_mhz"
+      return $?
+    fi
+    if [ -z "$_tgt" ] || [ "$_tgt" -le 0 ]; then
+      gpu_release
+      return $?
+    fi
+    gpu_apply_max "$_tgt" auto
+    return $?
+  }
   case "$p" in
     game_sustain)
       pct=$(num "$(cfg_get GAME_SUSTAIN_GPU_PCT 95)")
-      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then gpu_release; return $?; fi
+      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then _apply_auto_target 0; return $?; fi
       m=$(pct_to_mhz "$pct")
-      case "$m" in ''|*[!0-9]*) gpu_release; return $? ;; esac
-      gpu_apply_max "$m"; return $?
+      case "$m" in ''|*[!0-9]*) _apply_auto_target 0; return $? ;; esac
+      _apply_auto_target "$m"; return $?
       ;;
     performance)
       g=$(num "$(cfg_get GPU_GAME_MAX_MHZ 0)")
-      if [ "$g" -gt 0 ]; then gpu_apply_max "$g"; return $?; else gpu_release; return $?; fi
+      _apply_auto_target "$g"; return $?
       ;;
     balanced)
       pct=$(num "$(cfg_get GPU_BALANCED_PCT 85)")
-      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then gpu_release; return $?; fi
+      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then _apply_auto_target 0; return $?; fi
       m=$(pct_to_mhz "$pct")
-      case "$m" in ''|*[!0-9]*) gpu_release; return $? ;; esac
-      gpu_apply_max "$m"; return $?
+      case "$m" in ''|*[!0-9]*) _apply_auto_target 0; return $? ;; esac
+      _apply_auto_target "$m"; return $?
       ;;
     powersave)
-      pct=$(num "$(cfg_get GPU_POWERSAVE_PCT 55)")
-      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then gpu_release; return $?; fi
+      pct=$(num "$(cfg_get GPU_POWERSAVE_PCT 45)")
+      if [ "$pct" -le 0 ] || [ "$pct" -ge 100 ]; then _apply_auto_target 0; return $?; fi
       m=$(pct_to_mhz "$pct")
-      case "$m" in ''|*[!0-9]*) gpu_release; return $? ;; esac
-      gpu_apply_max "$m"; return $?
+      case "$m" in ''|*[!0-9]*) _apply_auto_target 0; return $? ;; esac
+      _apply_auto_target "$m"; return $?
       ;;
     *)
-      gpu_release; return $?
+      _apply_auto_target 0; return $?
       ;;
   esac
 }
@@ -515,7 +640,7 @@ do_status() {
     printf '未探测到\n'
   fi
   printf '控制开关      : GPU_CTRL=%s | 省电档: %s%% | 游戏上限: %s MHz\n' \
-    "$(cfg_get GPU_CTRL 1)" "$(cfg_get GPU_POWERSAVE_PCT 55)" "$(cfg_get GPU_GAME_MAX_MHZ 0)"
+    "$(cfg_get GPU_CTRL 1)" "$(cfg_get GPU_POWERSAVE_PCT 45)" "$(cfg_get GPU_GAME_MAX_MHZ 0)"
   if [ -f "$GUI" ]; then
     printf -- '--- 最近一次落锁 ---\n'
     cat "$GUI" 2>/dev/null
@@ -540,23 +665,21 @@ case "$CMD" in
   status)  do_status ;;
   set)
     module_disabled && { printf '模块已停用，未修改 GPU 上限\n'; exit 1; }
-    gpu_apply_max "$2"
+    gpu_apply_max "$2" manual
     ;;
   pct)
     module_disabled && { printf '模块已停用，未修改 GPU 上限\n'; exit 1; }
     p_val=$(num "$2")
     if [ "$p_val" -le 0 ] || [ "$p_val" -ge 100 ]; then
-      printf 'manual\n' > "$GUI" 2>/dev/null
       gpu_release
     else
       m=$(pct_to_mhz "$p_val")
-      case "$m" in ''|*[!0-9]*) printf 'GPU: 百分比换算失败\n' ;; *) gpu_apply_max "$m" ;; esac
+      case "$m" in ''|*[!0-9]*) printf 'GPU: 百分比换算失败\n' ;; *) gpu_apply_max "$m" manual ;; esac
     fi
     ;;
   apply)   gpu_apply_profile "$2" ;;
   release)
-    # 手动 release 强制清理所有节点
-    printf 'manual\n' > "$GUI" 2>/dev/null
+    # 手动 release 强制清理所有节点（不再先用 "manual" 覆盖 gpu.state，避免丢失 gpu_max 兜底）
     gpu_release 1
     ;;
   restore)

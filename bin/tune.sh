@@ -75,24 +75,107 @@ if ! device_ok; then
   exit 0
 fi
 
-# ---- 簇发现：按 cpuinfo_max_freq 排序 -> EFF(小) BIG(中) PRI(大) ----
-CPUBASE=/sys/devices/system/cpu/cpufreq
+# ---- 簇发现与严格拓扑校验（v2.2.6）：要求 3 个不重叠且频点可区分的独立簇 ----
+CPUBASE=${SMARTGOV_CPUBASE:-/sys/devices/system/cpu/cpufreq}
 PLIST=$RUNDIR/policies.tmp.$$
 : > "$PLIST" 2>/dev/null
+CPU_TOPO_OK=0
+CPU_TOPO_REASON=init
+EFF=''
+BIG=''
+PRI=''
+
+_expand_cpu_list() {
+  _raw=$1
+  _out=''
+  [ -z "$_raw" ] && return 1
+  _norm=$(printf '%s' "$_raw" | tr ',' ' ')
+  for _tok in $_norm; do
+    case "$_tok" in
+      *-*)
+        _a=${_tok%%-*}; _b=${_tok#*-}
+        case "$_a:$_b" in ''|*[!0-9:]*) return 1 ;; esac
+        [ -z "$_a" ] || [ -z "$_b" ] || [ "$_a" -gt "$_b" ] || [ "$_b" -gt 128 ] && return 1
+        _i=$_a
+        while [ "$_i" -le "$_b" ]; do
+          _out="$_out $_i"
+          _i=$((_i + 1))
+        done
+        ;;
+      *)
+        case "$_tok" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$_tok" -gt 128 ] && return 1
+        _out="$_out $_tok"
+        ;;
+    esac
+  done
+  [ -n "$_out" ] || return 1
+  printf '%s' "$_out"
+  return 0
+}
+
+_seen_cpus=' '
+_topo_err=''
+_pol_cnt=0
 for p in "$CPUBASE"/policy[0-9]*; do
   [ -d "$p" ] || continue
-  IFS= read -r f < "$p/cpuinfo_max_freq" 2>/dev/null || continue
+  _pol_cnt=$((_pol_cnt + 1))
+  IFS= read -r f < "$p/cpuinfo_max_freq" 2>/dev/null || f=''
   f=${f%%$'\r'*}
-  case "$f" in ''|*[!0-9]*) continue ;; esac
+  case "$f" in
+    ''|*[!0-9]*) _topo_err="unreadable_max_freq:${p##*/}"; break ;;
+  esac
+  [ "$f" -gt 0 ] || { _topo_err="zero_max_freq:${p##*/}"; break; }
+
+  _rcpus=''
+  if [ -r "$p/related_cpus" ]; then
+    IFS= read -r _rcpus < "$p/related_cpus" 2>/dev/null || _rcpus=''
+  fi
+  _rcpus=${_rcpus%%$'\r'*}
+  if [ -z "$_rcpus" ] && [ -r "$p/affected_cpus" ]; then
+    IFS= read -r _rcpus < "$p/affected_cpus" 2>/dev/null || _rcpus=''
+    _rcpus=${_rcpus%%$'\r'*}
+  fi
+  _exp=$(_expand_cpu_list "$_rcpus") || { _topo_err="empty_or_bad_cpus:${p##*/}"; break; }
+  for _cid in $_exp; do
+    case "$_seen_cpus" in
+      *" $_cid "*) _topo_err="overlap_cpu_${_cid}:${p##*/}"; break 2 ;;
+    esac
+    _seen_cpus="${_seen_cpus}${_cid} "
+  done
   printf '%s %s\n' "$f" "$p" >> "$PLIST"
 done
-sort -n "$PLIST" > "$PLIST.s" 2>/dev/null && mv -f "$PLIST.s" "$PLIST"
 
-EFF=$(sed -n '1p' "$PLIST" 2>/dev/null | awk '{print $2}')
-BIG=$(sed -n '2p' "$PLIST" 2>/dev/null | awk '{print $2}')
-PRI=$(tail -n 1 "$PLIST" 2>/dev/null | awk '{print $2}')
-[ -z "$BIG" ] && BIG=$EFF
-[ -z "$EFF" ] && { log warn "未找到 cpufreq policy，跳过"; exit 0; }
+if [ -n "$_topo_err" ]; then
+  CPU_TOPO_OK=0
+  CPU_TOPO_REASON=$_topo_err
+elif [ "$_pol_cnt" -ne 3 ]; then
+  CPU_TOPO_OK=0
+  CPU_TOPO_REASON="policy_count_${_pol_cnt}_expect_3"
+else
+  sort -n "$PLIST" > "$PLIST.s" 2>/dev/null && mv -f "$PLIST.s" "$PLIST"
+  _f1=$(sed -n '1p' "$PLIST" 2>/dev/null | awk '{print $1}')
+  EFF=$(sed -n '1p' "$PLIST" 2>/dev/null | awk '{print $2}')
+  _f2=$(sed -n '2p' "$PLIST" 2>/dev/null | awk '{print $1}')
+  BIG=$(sed -n '2p' "$PLIST" 2>/dev/null | awk '{print $2}')
+  _f3=$(sed -n '3p' "$PLIST" 2>/dev/null | awk '{print $1}')
+  PRI=$(sed -n '3p' "$PLIST" 2>/dev/null | awk '{print $2}')
+  if [ -z "$EFF" ] || [ -z "$BIG" ] || [ -z "$PRI" ] || [ "$EFF" = "$BIG" ] || [ "$BIG" = "$PRI" ] || [ "$EFF" = "$PRI" ]; then
+    CPU_TOPO_OK=0
+    CPU_TOPO_REASON="duplicate_or_missing_policy"
+  elif [ "${_f1:-0}" -ge "${_f2:-0}" ] || [ "${_f2:-0}" -ge "${_f3:-0}" ]; then
+    CPU_TOPO_OK=0
+    CPU_TOPO_REASON="indistinguishable_freq:${_f1:-0}_${_f2:-0}_${_f3:-0}"
+  else
+    CPU_TOPO_OK=1
+    CPU_TOPO_REASON="ok:${EFF##*/}/${BIG##*/}/${PRI##*/}"
+  fi
+fi
+
+if [ "$CPU_TOPO_OK" != "1" ]; then
+  EFF=''; BIG=''; PRI=''
+  warn_always "CPU 拓扑校验失败($CPU_TOPO_REASON): 跳过 CPU 限频、A720 地板与 cpuset 绑定（不猜簇、不误写）"
+fi
 
 if ! is_on "$(cfg_get PPM_LOCK 1)"; then
   if [ -s "$RUNDIR/ppm.saved" ] || mine_get "ppm.0" >/dev/null 2>&1 || mine_get "ppm.1" >/dev/null 2>&1 || mine_get "ppm.2" >/dev/null 2>&1; then
@@ -102,6 +185,30 @@ fi
 
 freq_list() {
   tr ' ' '\n' < "$1" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | uniq
+}
+
+# v2.2.6：判断 cpuset 列表 a 是否为 b 的子集（用于只允许收紧、不允许放宽）
+_cpuset_subset() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    n = split(a, p, ",")
+    for (i = 1; i <= n; i++) {
+      if (p[i] ~ /^[0-9]+$/) { A[p[i] + 0] = 1 }
+      else if (p[i] ~ /^[0-9]+-[0-9]+$/) {
+        split(p[i], r, "-")
+        for (j = r[1] + 0; j <= r[2] + 0; j++) A[j] = 1
+      } else exit 2
+    }
+    m = split(b, q, ",")
+    for (i = 1; i <= m; i++) {
+      if (q[i] ~ /^[0-9]+$/) { B[q[i] + 0] = 1 }
+      else if (q[i] ~ /^[0-9]+-[0-9]+$/) {
+        split(q[i], s, "-")
+        for (j = s[1] + 0; j <= s[2] + 0; j++) B[j] = 1
+      } else exit 2
+    }
+    for (x in A) if (!(x in B)) exit 1
+    exit 0
+  }' 2>/dev/null
 }
 
 # cap_pct：按百分比封顶，向下吸附到实际频点（来自 Soc智能限频 的精确算法）
@@ -188,28 +295,39 @@ release_cap() {
       ;;
     esac
   fi
-  # v2.1.6 完善（与 restore_all 口径一致，bug #5 同源回归）：
-  # 释放目标优先硬件满血 cpuinfo_max_freq——backup 快照可能抓到开机/温控瞬时残血值，
-  # 写回区间值会把 CPU 焊死在中间档（v2.0.14 实测 1600/1500/600MHz 教训）；
-  # 释放满血后原厂温控/PowerKeeper 自行重新施加限制。
-  # 仅满血不可读时兜底用快照值，且快照值低于当前值时放弃写入（防反向下调）。
-  _rtgt=$_rhw
+  # v2.2.6：释放目标写回首次写入前原值，而不是硬件满血。
+  # 用 hwmax 会越过原厂/系统当时的上限；只有原值快照缺失/非法时才回退 hwmax。
+  _rtgt=$(node_orig "$_p/scaling_max_freq" 2>/dev/null) || _rtgt=''
   case "$_rtgt" in
     ''|*[!0-9]*)
-      _rtgt=$(node_orig "$_p/scaling_max_freq" 2>/dev/null) || _rtgt=''
+      _rtgt=$_rhw
       case "$_rtgt" in
-        ''|*[!0-9]*) ;;
-        *)
-          if [ -n "$_rcur" ] && [ "$_rtgt" -lt "$_rcur" ] 2>/dev/null; then
-            warn_always "放宽失败: ${_p##*/} 快照值低于当前值，避免反向下调"
-            return 0
-          fi
+        ''|*[!0-9]*)
+          warn_always "放宽失败: ${_p##*/} 缺少有效原值快照且硬件上限不可读，保留归属记录"
+          return 1
           ;;
+        *) warn_always "放宽回退: ${_p##*/} 缺少有效原值快照，使用硬件满血 $_rtgt" ;;
       esac
       ;;
+    *)
+      # 快照高于当前硬件上限时截断到硬件上限，绝不写入超过 hwmax 的值。
+      if [ -n "$_rhw" ] && [ "$_rtgt" -gt "$_rhw" ] 2>/dev/null; then
+        _rtgt=$_rhw
+      fi
+      ;;
   esac
-  case "$_rtgt" in ''|*[!0-9]*) return 0 ;; esac
+  case "$_rtgt" in ''|*[!0-9]*) return 1 ;; esac
+  # 释放只允许上调/不变，绝不把当前值反向下调（例如 A720 地板高于原值）
+  if [ -n "$_rcur" ] && [ "$_rtgt" -lt "$_rcur" ] 2>/dev/null; then
+    warn_always "放宽跳过: ${_p##*/} 目标 $_rtgt 低于当前 $_rcur，避免反向下调"
+    return 0
+  fi
   w "$_p/scaling_max_freq" "$_rtgt"
+  _rel_wrc=$?
+  if [ "$_rel_wrc" -ne 0 ]; then
+    warn_always "放宽写入失败: ${_p##*/} 目标 $_rtgt (rc=$_rel_wrc)，保留归属记录以便重试"
+    return 1
+  fi
   mine_del "$_rkey"
   return 0
 }
@@ -232,9 +350,9 @@ apply_pol() {
     balanced:eff)     PCT=$(num "$(cfg_get BAL_PCT_LITTLE 92)") ;;
     balanced:big)     PCT=$(num "$(cfg_get BAL_PCT_MID 65)") ;;
     balanced:prime)   PCT=$(num "$(cfg_get BAL_PCT_BIG 60)") ;;
-    powersave:eff)    PCT=$(num "$(cfg_get POW_PCT_LITTLE 92)") ;;
-    powersave:big)    PCT=$(num "$(cfg_get POW_PCT_MID 55)") ;;
-    powersave:prime)  PCT=$(num "$(cfg_get POW_PCT_BIG 50)") ;;
+    powersave:eff)    PCT=$(num "$(cfg_get POW_PCT_LITTLE 80)") ;;
+    powersave:big)    PCT=$(num "$(cfg_get POW_PCT_MID 50)") ;;
+    powersave:prime)  PCT=$(num "$(cfg_get POW_PCT_BIG 45)") ;;
     *)                PCT=100 ;;
   esac
 
@@ -294,6 +412,9 @@ apply_pol() {
         esac
       fi
     else
+      _cap_rc=$?
+      # 2=原厂限制优先，属于正常让位；1=写入/校验失败，必须上报，不能静默当成功。
+      [ "$_cap_rc" -ne 2 ] && _TUNE_FAIL=1
       # cap_pct 让位或未写入：若之前我方在该簇加过 PPM 锁，按归属安全解除以免阻挡原厂恢复
       if is_on "$(cfg_get PPM_LOCK 1)" && mine_get "ppm.$cidx" >/dev/null 2>&1; then
         ppm_restore_max "$cidx"
@@ -306,18 +427,23 @@ apply_pol() {
       mine_get "ppm.$cidx" >/dev/null 2>&1 && _had_ppm=1
       ppm_restore_max "$cidx"
     fi
-    release_cap "$p" "$_had_ppm"
+    release_cap "$p" "$_had_ppm" || _TUNE_FAIL=1
   fi
 }
 
-apply_pol "$EFF" eff
-[ "$BIG" != "$EFF" ] && apply_pol "$BIG" big
-[ "$PRI" != "$BIG" ] && [ "$PRI" != "$EFF" ] && apply_pol "$PRI" prime
+_TUNE_FAIL=0
+if [ "$CPU_TOPO_OK" = "1" ]; then
+  apply_pol "$EFF" eff
+  apply_pol "$BIG" big
+  apply_pol "$PRI" prime
+fi
 
 # A720 硬下限保护（v2.1.2：适配频点向上吸附 + PPM 让位检查 + 写后回读检测）
 FLOOR=$(num "$(cfg_get CPU_FLOOR_MHZ 1400)")
 _floor_status="disabled|off"
-if [ "$FLOOR" -gt 0 ] && [ -d "$EFF" ]; then
+if [ "$CPU_TOPO_OK" != "1" ]; then
+  _floor_status="skipped|topology_invalid:$CPU_TOPO_REASON"
+elif [ "$FLOOR" -gt 0 ] && [ -d "$EFF" ]; then
   _floor_khz=$((FLOOR * 1000))
   _eff_hw=$(read1 "$EFF/cpuinfo_max_freq" 2>/dev/null) || _eff_hw=0
   case "$_eff_hw" in ''|*[!0-9]*) _eff_hw=0 ;; esac
@@ -378,6 +504,10 @@ if [ "$FLOOR" -gt 0 ] && [ -d "$EFF" ]; then
   fi
 fi
 
+case "$_floor_status" in
+  failed*|mismatch*) _TUNE_FAIL=1 ;;
+esac
+
 # v2.0.18：uclamp 写入回读验证。实测 doctor 里 uclamp 全为 0/max/lat0，
 # 旧版 w() 写完不回读，内核拒绝或被其他模块（ZenCore/UIboost）改回都无感知。
 # 先写整数格式，回读不符再试小数格式（cpu.uclamp.* 回读为 0.00 形式），
@@ -414,7 +544,7 @@ case "$P" in
   # 导致性能档 background/system-background 残留省电档 80 限流。
   game_sustain) TMIN=48; BMAX=60;  BOOST=5;  LAT=1; SBMAX=80 ;;
   balanced)     TMIN=28; BMAX=50;  BOOST=0;  LAT=1; SBMAX=75 ;;
-  powersave)    TMIN=0;  BMAX=35;  BOOST=0;  LAT=0; SBMAX=55 ;;
+  powersave)    TMIN=10; BMAX=30;  BOOST=0;  LAT=1; SBMAX=50 ;;
   performance)  TMIN=64; BMAX=max; BOOST=15; LAT=1; SBMAX=max ;;
 esac
 
@@ -470,7 +600,23 @@ apply_cpuset() {
     [ -f "$f" ] || continue
     case "$g" in
       background)
-        if [ "$P" = "performance" ] || [ "$P" = "game_sustain" ]; then rw "$f"; else w "$f" "$range"; fi
+        if [ "$P" = "performance" ] || [ "$P" = "game_sustain" ]; then
+          rw "$f"
+        else
+          IFS= read -r _bcur < "$f" 2>/dev/null || _bcur=''
+          _bcur=$(printf '%s' "$_bcur" | tr -d ' \r')
+          if [ "$_bcur" = "$range" ]; then
+            :
+          else
+            _borig=$(node_orig "$f" 2>/dev/null) || _borig=''
+            if { [ -n "$_borig" ] && [ "$_borig" = "$range" ]; } || _cpuset_subset "$range" "$_bcur"; then
+              node_backup "$f"
+              w "$f" "$range"
+            else
+              log warn "background cpuset 非我方原值(${_borig:-无})且目标不比当前更窄，跳过放宽"
+            fi
+          fi
+        fi
         ;;
       system-background)
         dflt=$(cfg_get CPUSET_SYSBG "0-6")
@@ -479,9 +625,19 @@ apply_cpuset() {
         if [ "$P" = "performance" ] || [ "$P" = "game_sustain" ]; then
           rw "$f"
         elif [ "$cur" != "$dflt" ]; then
-          # v2.2.2：保留系统真实原始值，绝不用模块默认值覆盖 backup.tsv 原值
-          node_backup "$f"
-          w "$f" "$dflt"
+          # v2.2.6：只有 backup.tsv 记录的原厂值就是 dflt 时才允许恢复，
+          # 避免原厂/其他温控模块收窄 cpuset 后被本模块重新放宽。
+          _cset_orig=$(node_orig "$f" 2>/dev/null) || _cset_orig=''
+          if [ -n "$_cset_orig" ] && [ "$_cset_orig" = "$dflt" ]; then
+            node_backup "$f"
+            w "$f" "$dflt"
+          elif _cpuset_subset "$dflt" "$cur"; then
+            # 目标比当前更窄：允许收紧，不允许把原厂收窄的 cpuset 放宽
+            node_backup "$f"
+            w "$f" "$dflt"
+          else
+            log warn "system-background cpuset 非我方原值(${_cset_orig:-无})且目标不比当前更窄，跳过放宽"
+          fi
         fi
         ;;
       *)
@@ -490,7 +646,7 @@ apply_cpuset() {
     esac
   done
 }
-apply_cpuset
+[ "$CPU_TOPO_OK" = "1" ] && apply_cpuset
 
 # ---- 3. Memory / writeback ----
 case "$P" in
@@ -525,6 +681,11 @@ rw /proc/sys/net/ipv4/tcp_wmem >/dev/null 2>&1
 NODES_STATE=$RUNDIR/nodes.state
 NODES_TMP=$RUNDIR/nodes.state.tmp.$$
 : > "$NODES_TMP" 2>/dev/null
+if [ "$CPU_TOPO_OK" = "1" ]; then
+  printf 'cpu_topology=ok|%s\n' "$CPU_TOPO_REASON" >> "$NODES_TMP" 2>/dev/null
+else
+  printf 'cpu_topology=invalid|%s\n' "$CPU_TOPO_REASON" >> "$NODES_TMP" 2>/dev/null
+fi
 printf 'a720_floor=%s\n' "$_floor_status" >> "$NODES_TMP" 2>/dev/null
 
 mtk_val_match() {
@@ -607,6 +768,7 @@ GPUSH="$MODDIR/gpu.sh"
 if [ -f "$GPUSH" ]; then
   if ! sh "$GPUSH" apply "$P" >/dev/null 2>&1; then
     log warn "GPU 档位应用失败: profile=$P；未将失败误报为成功"
+    _TUNE_FAIL=1
   fi
 fi
 
@@ -626,8 +788,18 @@ elif [ -f "$RUNDIR/ddr_floor.active" ]; then
   rm -f "$RUNDIR/ddr_floor.active" 2>/dev/null
 fi
 
+if [ "$_TUNE_FAIL" = "1" ]; then
+  rm -f "$RUNDIR/last_apply.ok" 2>/dev/null
+  log warn "profile $P 部分参数应用失败，保留恢复记录并返回非 0"
+  printf '档位 %s 部分参数应用失败，已保留恢复记录（详见 module.log）\n' "$P" >&2
+  exit 1
+fi
 printf '%s\n' "$P" > "$STATE" 2>/dev/null
 printf '%s|%s\n' "$P" "$(date +%s 2>/dev/null || echo 0)" > "$RUNDIR/last_apply.ok" 2>/dev/null
-log profile "applied $P (eff=$EFF big=$BIG prime=$PRI)"
-printf '已应用档位: %s | 簇: %s / %s / %s\n' "$P" "${EFF##*/}" "${BIG##*/}" "${PRI##*/}"
+log profile "applied $P (topo=$CPU_TOPO_OK eff=${EFF:-skip} big=${BIG:-skip} prime=${PRI:-skip})"
+if [ "$CPU_TOPO_OK" = "1" ]; then
+  printf '已应用档位: %s | 簇: %s / %s / %s\n' "$P" "${EFF##*/}" "${BIG##*/}" "${PRI##*/}"
+else
+  printf '已应用档位: %s | CPU 簇校验失败已安全跳过 (%s)\n' "$P" "$CPU_TOPO_REASON"
+fi
 exit 0

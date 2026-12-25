@@ -44,8 +44,8 @@ with temporary root.
 | **Scene-aware scheduling** | Three profiles auto-switch with per-app policies: gaming / daily / screen-off / night / low battery / overheating / charging |
 | **Battery + smoothness** | Light-load power saving, instant ramp-up in the foreground, full power in games |
 | **Deep thermal control** | Separate CPU / battery temperature sensing to avoid false throttling; charging thermal guard (46°C) protects the battery |
-| **Smart GPU capping** | 55% cap in Powersave, 85% in Balanced, full speed in Performance; MTK GED backend supported |
-| **WebUI dashboard** | Live telemetry (frequencies / temperatures / power / trend charts) and visual settings |
+| **Smart GPU capping** | 45% cap in Powersave, 85% in Balanced, full speed in Performance; MTK GED backend supported |
+| **WebUI + Manager app** | The module WebUI is a lightweight status/emergency entry; full telemetry, settings and diagnostics live in the SmartGov Manager app |
 | **Safe & reversible** | Full backup/restore of every node, auto-rollback after repeated boot failures, device guard against wrong-device flashing, no partition writes |
 
 ## How it works
@@ -64,12 +64,17 @@ with temporary root.
    supported in three node formats); `restore` only undoes SmartGov's own
    changes and never touches stock settings.
 
+## Download
+
+- **Module**: [K70U-SmartGov-module.zip](https://github.com/leaves-body/K70U-SmartGov/releases/latest/download/K70U-SmartGov-module.zip) — direct link, always points to the latest release
+- **Manager app**: [SmartGov-Manager-app.apk](https://github.com/leaves-body/K70U-SmartGov/releases/latest/download/SmartGov-Manager-app.apk) — direct link, Android 8.0+
+
 ## Install
 
-1. Download `K70U-SmartGov-v2.2.2.zip` from the Releases page
+1. Download the latest module ZIP from the links above (or the [Releases page](https://github.com/leaves-body/K70U-SmartGov/releases))
 2. Open Magisk / KernelSU / APatch → Modules → Install from storage, pick the ZIP
 3. Reboot — **no configuration needed**, the module starts working automatically
-4. Open the WebUI from your module manager to view live status and tweak settings
+4. Open the WebUI from your module manager for status and emergency actions; use the SmartGov Manager app for full settings
 
 > Upgrading: just flash the new ZIP over the old one; existing config is kept
 > and migrated. Disabling/uninstalling restores everything with no leftovers.

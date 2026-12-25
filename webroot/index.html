@@ -70,7 +70,7 @@ body{display:flex;flex-direction:column;align-items:center;justify-content:cente
           <p>MT6989 调度模块 · WebUI 引导页</p>
         </div>
       </div>
-      <span class="pill" id="verPill">v2.2.2</span>
+      <span class="pill" id="verPill">v2.3.0</span>
     </div>
 
     <div class="stats">
@@ -110,7 +110,7 @@ body{display:flex;flex-direction:column;align-items:center;justify-content:cente
   var CTL = 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh ';
   var PKG = 'com.k70u.smartgov';
   var REL_URL = 'https://github.com/leaves-body/K70U-SmartGov/releases';
-  var state = { enabled: true, hasApp: false, restoreArm: 0 };
+  var state = { enabled: true, enabledKnown: false, hasApp: false, restoreArm: 0 };
   var toastTimer = null;
 
   function toast(msg) {
@@ -146,9 +146,10 @@ body{display:flex;flex-direction:column;align-items:center;justify-content:cente
         var parsed = JSON.parse(a);
         return normalizeResult(parsed);
       } catch (e) {
-        // Some bridge builds return stdout only; preserve the legacy success convention.
-        code = 0;
+        // v2.3.0：无法解析为明确 errno/code 的字符串一律视为未知，不能当成功
+        code = -2;
         stdout = a;
+        stderr = 'UNKNOWN_BRIDGE_OUTPUT';
       }
     } else {
       code = a;
@@ -214,9 +215,13 @@ body{display:flex;flex-direction:column;align-items:center;justify-content:cente
     var btnToggle = document.getElementById('btnToggle');
     var notice = document.getElementById('noticeBox');
 
-    stMod.textContent = state.enabled ? '运行中' : '已停用';
-    stMod.className = 'v ' + (state.enabled ? 'ok' : 'warn');
-    btnToggle.textContent = state.enabled ? '停用模块' : '启用模块';
+    var br = getBridge();
+    stMod.textContent = state.enabledKnown ? (state.enabled ? '运行中' : '已停用') : '状态未知';
+    stMod.className = 'v ' + (state.enabledKnown ? (state.enabled ? 'ok' : 'warn') : 'warn');
+    btnToggle.textContent = state.enabledKnown ? (state.enabled ? '停用模块' : '启用模块') : '状态未知';
+    btnToggle.disabled = !state.enabledKnown || !br;
+    var btnRestoreEl = document.getElementById('btnRestore');
+    if (btnRestoreEl) btnRestoreEl.disabled = !br;
 
     if (state.hasApp) {
       stApp.textContent = '已安装';
@@ -237,17 +242,23 @@ body{display:flex;flex-direction:column;align-items:center;justify-content:cente
       exec('pm path ' + PKG + ' 2>/dev/null')
     ]).then(function (arr) {
       var tel = arr[0], pm = arr[1];
-      try {
-        var d = JSON.parse(tel.stdout || '{}');
+      var d = null;
+      if (tel && tel.code === 0) {
+        try { d = JSON.parse(tel.stdout || '{}'); } catch (e) { d = null; }
+      }
+      if (d && typeof d.enabled === 'boolean') {
+        state.enabled = d.enabled;
+        state.enabledKnown = true;
         if (d.version) document.getElementById('verPill').textContent = 'v' + String(d.version).replace(/^v/i, '');
-        state.enabled = d.enabled !== false;
         var ptxt = profCn(d.profile);
         if (d.locked && d.locked !== 'auto') ptxt += '·锁';
         document.getElementById('stProf').textContent = ptxt;
-      } catch (e) {
-        document.getElementById('stProf').textContent = '未就绪';
+      } else {
+        // 遥测失败/超时/无桥接：不要显示成“运行中”，也不要把未知当成功
+        state.enabledKnown = false;
+        document.getElementById('stProf').textContent = '未知';
       }
-      state.hasApp = (pm.stdout || '').indexOf('package:') >= 0;
+      state.hasApp = !!(pm && pm.code === 0 && (pm.stdout || '').indexOf('package:') >= 0);
       render();
     });
   }

@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>常见问题 — K70U SmartGov</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <div class="nav-wrap">
   <nav class="nav">
     <a class="brand" href="index.html">
       <span class="brand-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
-      SmartGov <small>v2.2.2</small>
+      SmartGov <small>v2.3.0</small>
     </a>
     <div class="nav-links"><a href="index.html">首页</a><a href="guide.html">使用教程</a><a href="changelog.html">更新日志</a><a href="faq.html" class="act">常见问题</a></div>
     <button class="icon-btn" id="bTheme" title="切换深浅色" aria-label="切换主题">
@@ -44,7 +44,7 @@
 </footer>
 <div class="toast" id="toast"></div>
 </main>
-<script src="common.js?v=4"></script>
+<script src="common.js?v=5"></script>
 <script>
 var FAQS = [
   ['临时 Root 可以使用吗？', '可以。模块所有调参均为动态写入 sysfs/procfs 与系统设置，不修改系统分区。临时 Root 覆盖刷入后会自动拉起守护，也可在 App 设置页点「启用模块」或执行 ctl.sh enable 立即生效。'],

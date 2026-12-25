@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # ==========================================================
-#  boot-completed.sh - BOOT_COMPLETED 钩子（v2.2.2）
+#  boot-completed.sh - BOOT_COMPLETED 钩子（v2.2.6）
 #  职责：
 #    1) 严禁自动删除 disable / user.disabled / guard.disabled；
 #    2) 仅负责 framework 就绪后的 settings 与显示策略补齐；
@@ -35,6 +35,11 @@ printf 'boot_completed\n' > "$RUNDIR/boot.stage" 2>/dev/null
 
 cleanup_stale_locks
 
+# v2.2.6：非目标机型不执行任何 settings/档位写入；启动已完成仍清零失败计数。
+if ! device_ok; then
+  exit 0
+fi
+
 # 3) Framework 就绪后补齐 Android settings（动画/后台扫描/ZRAM/内核降噪）
 sh "$CTL" settings >/dev/null 2>&1
 
@@ -51,8 +56,6 @@ if [ "$_applied_id" != "$_bid" ]; then
     printf '%s\n' "$_bid" > "$RUNDIR/boot.applied_id" 2>/dev/null
   fi
 else
-  # v2.2.2：service.sh 在 framework 就绪前执行 apply 时，刷新率与 HyperOS/Joyose 联动会被 boot_completed 守卫跳过；
-  # 此处只补显示层与联动（不重跑 tune.sh），避免刷新率省电策略与锁定档位联动延迟生效
   sh "$CTL" display >/dev/null 2>&1
 fi
 

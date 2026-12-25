@@ -4,6 +4,7 @@
 #  优化：全程优先使用 shell 内建 read / case，大幅减少 fork 开销
 # ==========================================================
 : "${K70U_ROOT:=/data/adb/modules/k70u_smartgov}"
+SMARTGOV_API_VERSION=2
 
 RUNDIR=/data/adb/k70u_smartgov
 CFG=$RUNDIR/config.cfg
@@ -73,14 +74,25 @@ cleanup_stale_locks() {
     fi
   done
   if [ -d "$RUNDIR/scened.lock" ]; then
-    _sp=$(head -n 1 "$PIDF" 2>/dev/null | tr -cd '0-9')
+    _sp=$(head -n 1 "$RUNDIR/scened.lock/pid" 2>/dev/null | tr -cd '0-9')
+    [ -n "$_sp" ] || _sp=$(head -n 1 "$PIDF" 2>/dev/null | tr -cd '0-9')
     _sp_alive=0
     if [ -n "$_sp" ] && kill -0 "$_sp" 2>/dev/null && [ -r "/proc/$_sp/cmdline" ]; then
       tr '\0' ' ' < "/proc/$_sp/cmdline" 2>/dev/null | grep -Eq '(^|/)(sh|mksh|bash|ash) .*scened\.sh( |$)' && _sp_alive=1
     fi
     if [ "$_sp_alive" = "0" ]; then
-      rm -f "$PIDF" 2>/dev/null
-      rmdir "$RUNDIR/scened.lock" 2>/dev/null
+      # 刚 mkdir、尚未写入 owner 的极短窗口不要抢锁；超过 5 秒才视为陈旧锁。
+      _slm=$(stat -c %Y "$RUNDIR/scened.lock" 2>/dev/null)
+      _sln=$(date +%s 2>/dev/null)
+      case "$_slm:$_sln" in
+        *[!0-9:]*) ;;
+        *)
+          if [ $((_sln - _slm)) -ge 5 ]; then
+            rm -f "$PIDF" "$RUNDIR/scened.lock/pid" 2>/dev/null
+            rmdir "$RUNDIR/scened.lock" 2>/dev/null
+          fi
+          ;;
+      esac
     fi
   fi
 }
@@ -195,7 +207,7 @@ cfg_validate_kv() {
   k=$1
   raw=${2-}
   case "$k" in
-    PROFILE|SCENE_ENABLE|NIGHT_ENABLE|NIGHT_START|NIGHT_END|LOW_BATTERY|CHARGE_PROFILE|SCREEN_OFF_POWERSAVE|SCREEN_OFF_MAINT|GAME_BOOST|GAME_STICKY_S|GAME_PKGS|THERMAL_GUARD_C|HARD_THERMAL_C|HARD_THERMAL_GAME_C|HARD_THERMAL_ALL_C|CHG_THERMAL_C|BAL_PCT_BIG|BAL_PCT_MID|BAL_PCT_LITTLE|POW_PCT_BIG|POW_PCT_MID|POW_PCT_LITTLE|CPU_FLOOR_MHZ|PPM_LOCK|POWERSAVE_UP_RATE_US|GAME_UNLOCK_120|GAME_SUPPRESS_JOYOSE|GAME_REFRESH_HZ|PERF_LOCK_HZ|GAME_SF_LOCK|CHG_THERMAL_GAME_C|REFRESH_ENABLE|REFRESH_POWERSAVE_HZ|ANIM_SCALE|SCAN_TWEAK|LOG_ENABLE|POLL_SCREEN_ON|POLL_SCREEN_OFF|CPUSET_SYSBG|REAPPLY_TICKS|GAME_SUSTAIN_ENABLE|GAME_SUSTAIN_BIG_PCT|GAME_SUSTAIN_MID_PCT|GAME_SUSTAIN_LITTLE_PCT|GAME_SUSTAIN_GPU_PCT|FENCE_BATT_MAX_C|GPU_CTRL|GPU_POWERSAVE_PCT|GPU_BALANCED_PCT|GPU_GAME_MAX_MHZ|MTK_GAME_TUNE|GAME_BATT_SUSTAIN_C|DEV_MODE|FAST_CHG_ENABLE|FAST_CHG_MAX_C|DEV_THERM_ENABLE|DEV_CPU_ENABLE|DEV_ZRAM_ENABLE|ZRAM_SWAPPINESS|BYPASS_CHARGE|CHARGE_LIMIT_PCT|SPEED_MODE_LINK|SMART_FPS_OFF|DDR_FLOOR_BOOST|KERNEL_TRACE_OFF) ;;
+    PROFILE|SCENE_ENABLE|NIGHT_ENABLE|NIGHT_START|NIGHT_END|LOW_BATTERY|CHARGE_PROFILE|SCREEN_OFF_POWERSAVE|SCREEN_OFF_MAINT|GAME_BOOST|GAME_STICKY_S|GAME_PKGS|THERMAL_GUARD_C|HARD_THERMAL_C|HARD_THERMAL_GAME_C|HARD_THERMAL_ALL_C|CHG_THERMAL_C|BAL_PCT_BIG|BAL_PCT_MID|BAL_PCT_LITTLE|POW_PCT_BIG|POW_PCT_MID|POW_PCT_LITTLE|CPU_FLOOR_MHZ|PPM_LOCK|POWERSAVE_UP_RATE_US|GAME_UNLOCK_120|GAME_SUPPRESS_JOYOSE|GAME_REFRESH_HZ|PERF_LOCK_HZ|GAME_SF_LOCK|REFRESH_LOCK_SCOPE|CHG_THERMAL_GAME_C|REFRESH_ENABLE|REFRESH_POWERSAVE_HZ|ANIM_SCALE|SCAN_TWEAK|LOG_ENABLE|POLL_SCREEN_ON|POLL_SCREEN_OFF|CPUSET_SYSBG|REAPPLY_TICKS|GAME_SUSTAIN_ENABLE|GAME_SUSTAIN_BIG_PCT|GAME_SUSTAIN_MID_PCT|GAME_SUSTAIN_LITTLE_PCT|GAME_SUSTAIN_GPU_PCT|FENCE_BATT_MAX_C|GPU_CTRL|GPU_POWERSAVE_PCT|GPU_BALANCED_PCT|GPU_GAME_MAX_MHZ|MTK_GAME_TUNE|GAME_BATT_SUSTAIN_C|DEV_MODE|FAST_CHG_ENABLE|FAST_CHG_MAX_C|DEV_THERM_ENABLE|DEV_CPU_ENABLE|DEV_ZRAM_ENABLE|ZRAM_SWAPPINESS|BYPASS_CHARGE|CHARGE_LIMIT_PCT|SPEED_MODE_LINK|SMART_FPS_OFF|DDR_FLOOR_BOOST|KERNEL_TRACE_OFF) ;;
     *) log warn "拒绝未知配置键: $k"; return 1 ;;
   esac
   # 配置值不允许换行、等号、Shell 元字符或空白，避免写入损坏/命令注入。
@@ -233,6 +245,8 @@ cfg_validate_kv() {
     THERMAL_GUARD_C|HARD_THERMAL_C|HARD_THERMAL_GAME_C|HARD_THERMAL_ALL_C|CHG_THERMAL_C|CHG_THERMAL_GAME_C|FENCE_BATT_MAX_C|GAME_BATT_SUSTAIN_C)
       _cfg_int_range 0 120 || { log warn "温度阈值必须在 0-120: $k=$v"; return 1; } ;;
     GAME_STICKY_S) _cfg_int_range 0 600 || { log warn "游戏粘滞秒数必须在 0-600: $k=$v"; return 1; } ;;
+    REFRESH_LOCK_SCOPE)
+      case "$v" in game|global) ;; *) log warn "REFRESH_LOCK_SCOPE 仅支持 game/global: $v"; return 1 ;; esac ;;
     PERF_LOCK_HZ|GAME_REFRESH_HZ|REFRESH_POWERSAVE_HZ) _cfg_int_range 0 240 || { log warn "刷新率必须在 0-240: $k=$v"; return 1; } ;;
     CPU_FLOOR_MHZ|GPU_GAME_MAX_MHZ) _cfg_int_range 0 5000 || { log warn "频率值必须在 0-5000MHz: $k=$v"; return 1; } ;;
     POLL_SCREEN_ON) _cfg_int_range 3 120 || { log warn "亮屏轮询间隔必须在 3-120 秒: $k=$v"; return 1; } ;;
@@ -334,6 +348,7 @@ cfg_set() {
 
 # v2.1.10：原子批量配置提交与失败回滚保护（全量预校验 -> 快照 -> 临时文件写入 -> 原子替换 -> 回读验证，失败自动回滚）
 cfg_set_batch() {
+  _CFG_TX_ROLLBACK_ERR=0
   [ "$#" -gt 0 ] || { log warn "批量配置为空"; return 1; }
   for _pair in "$@"; do
     case "$_pair" in
@@ -381,9 +396,11 @@ cfg_set_batch() {
     fi
 
     if [ "$_tx_restore_ok" -eq 1 ]; then
+      _CFG_TX_ROLLBACK_ERR=0
       warn_always "批量配置事务失败，原配置已恢复并验证"
       _tx_cleanup 1
     else
+      _CFG_TX_ROLLBACK_ERR=1
       warn_always "严重：批量配置回滚未能验证；保留备份 $_tx_bak，请勿手动删除"
       _tx_cleanup 0
     fi
@@ -495,9 +512,11 @@ slog() {
 
 # ---------- 机型守卫 ----------
 device_ok() {
-  hay="$(getprop ro.product.device 2>/dev/null) $(getprop ro.product.vendor.device 2>/dev/null) $(getprop ro.product.model 2>/dev/null) $(getprop ro.board.platform 2>/dev/null) $(getprop ro.hardware 2>/dev/null)"
+  # v2.3.0：机型白名单只看设备/型号，不再把 ro.board.platform/ro.hardware 当机型，
+  # 否则任意 MT6989 设备都会被误判为目标机型。
+  hay="$(getprop ro.product.device 2>/dev/null) $(getprop ro.product.vendor.device 2>/dev/null) $(getprop ro.product.system.device 2>/dev/null) $(getprop ro.build.product 2>/dev/null) $(getprop ro.product.name 2>/dev/null) $(getprop ro.product.model 2>/dev/null)"
   case "$hay" in
-    *[Rr][Oo][Tt][Hh][Kk][Oo]*|*2407[Ff][Rr][Kk]8[Ee][Cc]*|*[Mm][Tt]6989*|*[Kk]70*[Uu][Ll][Tt][Rr][Aa]*|*14[Tt]*[Pp][Rr][Oo]*) return 0 ;;
+    *[Rr][Oo][Tt][Hh][Kk][Oo]*|*2407[Ff][Rr][Kk]8[Ee][Cc]*|*[Kk]70*[Uu][Ll][Tt][Rr][Aa]*|*14[Tt]*[Pp][Rr][Oo]*) return 0 ;;
   esac
   return 1
 }
@@ -552,8 +571,7 @@ node_orig() {
 node_backup() {
   _bn=$1
   [ -f "$_bn" ] || return 1
-  # v2.2.2：按节点路径字段精确匹配，避免子串误判导致原值未备份
-  if [ -f "$BAK" ] && awk -F'|' -v p="$_bn" '$1==p {f=1} END {exit !f}' "$BAK" 2>/dev/null; then
+  if [ -f "$BAK" ] && awk -F'|' -v k="$_bn" '$1 == k { f=1; exit } END { exit !f }' "$BAK" 2>/dev/null; then
     return 0
   fi
   IFS= read -r _bv < "$_bn" 2>/dev/null || return 0
@@ -578,18 +596,76 @@ node_backup_force() {
   return 0
 }
 
+# v2.2.5：节点写入状态记录与回读校验（区分写入失败/系统钳位/只写节点）
+_W_STATUS='ok'
+_W_GOT=''
+_w_norm_eq() {
+  _a=$1; _b=$2
+  [ "$_a" = "$_b" ] && return 0
+  case "$_b" in
+    ''|*[!0-9]*) return 1 ;;
+    *)
+      case "$_a" in "$_b.00"|"$_b.0") return 0 ;; esac
+      ;;
+  esac
+  return 1
+}
+_w_is_writeonly() {
+  case "$1" in
+    /proc/ppm/policy/hard_userlimit_*|/proc/gpufreqv2/fix_target_opp_index|/proc/gpufreqv2/fix_target_freq|/proc/gpufreq/gpufreq_opp_freq) return 0 ;;
+  esac
+  return 1
+}
+_w_record_warn() {
+  _ww_f="$RUNDIR/write.warn"
+  printf '%s|%s|%s|%s\n' "$(date '+%m-%d %H:%M:%S' 2>/dev/null || echo 0)" "$1" "$2" "$3" >> "$_ww_f" 2>/dev/null
+  if [ -f "$_ww_f" ]; then
+    _ww_sz=$(wc -c < "$_ww_f" 2>/dev/null | tr -cd '0-9')
+    if [ "${_ww_sz:-0}" -gt 16384 ]; then
+      tail -n 80 "$_ww_f" > "$_ww_f.tmp.$$" 2>/dev/null && mv -f "$_ww_f.tmp.$$" "$_ww_f" 2>/dev/null
+    fi
+  fi
+}
 w() {
   _wn=$1
   shift
   _wv="$*"
+  _W_STATUS='failed'
+  _W_GOT=''
   node_allowed "$_wn" || { log warn "拒绝写入白名单外节点: $_wn"; return 1; }
   [ -f "$_wn" ] || return 1
-  IFS= read -r _wcur < "$_wn" 2>/dev/null || _wcur=''
-  _wcur=${_wcur%%$'\r'*}
-  [ "$_wcur" = "$_wv" ] && return 0
+  if [ -r "$_wn" ] && ! _w_is_writeonly "$_wn"; then
+    IFS= read -r _wcur < "$_wn" 2>/dev/null || _wcur=''
+    _wcur=${_wcur%%$'\r'*}
+    if _w_norm_eq "$_wcur" "$_wv"; then
+      _W_STATUS='ok'; _W_GOT=$_wcur
+      return 0
+    fi
+  fi
   node_backup "$_wn"
-  printf '%s\n' "$_wv" > "$_wn" 2>/dev/null || return 1
-  log set "$_wn = $_wv"
+  if ! printf '%s\n' "$_wv" > "$_wn" 2>/dev/null; then
+    _W_STATUS='failed'
+    _w_record_warn "write_fail" "$_wn" "$_wv"
+    log warn "节点写入失败: $_wn <- $_wv"
+    return 1
+  fi
+  if [ -r "$_wn" ] && ! _w_is_writeonly "$_wn"; then
+    IFS= read -r _wgot < "$_wn" 2>/dev/null || _wgot=''
+    _wgot=${_wgot%%$'\r'*}
+    _W_GOT=$_wgot
+    if _w_norm_eq "$_wgot" "$_wv"; then
+      _W_STATUS='ok'
+      log set "$_wn = $_wv"
+      return 0
+    else
+      _W_STATUS='clamped'
+      _w_record_warn "clamped" "$_wn" "want=$_wv,got=${_wgot:-empty}"
+      log warn "节点写入被系统调整/钳位: $_wn 期望=$_wv 实读=${_wgot:-空}"
+      return 2
+    fi
+  fi
+  _W_STATUS='writeonly'
+  log set "$_wn = $_wv (只写节点)"
   return 0
 }
 
@@ -618,96 +694,312 @@ fast_settings() {
   settings "$@"
 }
 
+# v2.2.5：精确探测 Android settings 状态，区分 missing / empty / null_str / val，并检测服务不可用
+_SP_STATE=''
+_SP_VAL=''
+settings_probe_key() {
+  _sp_ns=$1; _sp_k=$2
+  _SP_STATE=''; _SP_VAL=''
+  _sp_out=$(fast_settings get "$_sp_ns" "$_sp_k" 2>&1) || return 1
+  _sp_out=$(printf '%s' "$_sp_out" | head -n 1 | tr -d '\r')
+  case "$_sp_out" in
+    *"Can't find service"*|*"Failure calling service"*|*"Error:"*|*"Exception"*) return 1 ;;
+  esac
+  if [ "$_sp_out" = "null" ]; then
+    _sp_lst=$(fast_settings list "$_sp_ns" 2>/dev/null)
+    if printf '%s\n' "$_sp_lst" | grep -Fqx "${_sp_k}=null" 2>/dev/null; then
+      _SP_STATE='null_str'; _SP_VAL='null'
+    else
+      _SP_STATE='missing'; _SP_VAL=''
+    fi
+  elif [ -z "$_sp_out" ]; then
+    _SP_STATE='empty'; _SP_VAL=''
+  else
+    _SP_STATE='val'; _SP_VAL=$_sp_out
+  fi
+  return 0
+}
+
+_settings_val_match() {
+  # $1=actual_state $2=actual_val $3=expect_state $4=expect_val
+  if [ "$3" = "missing" ]; then
+    [ "$1" = "missing" ] && return 0
+    return 1
+  fi
+  if [ "$3" = "empty" ]; then
+    [ "$1" = "empty" ] && return 0
+    return 1
+  fi
+  if [ "$3" = "null_str" ]; then
+    [ "$1" = "null_str" ] && return 0
+    return 1
+  fi
+  [ "$1" = "val" ] || return 1
+  [ "$2" = "$4" ] && return 0
+  # 刷新率/浮点数字容忍 60 vs 60.0（仅当整数部分相同且小数部分全为 0）
+  _m1=${2%%.*}; _m2=${4%%.*}
+  _f1=''; _f2=''
+  case "$2" in *.*) _f1=${2#*.} ;; esac
+  case "$4" in *.*) _f2=${4#*.} ;; esac
+  case "$_m1:$_m2" in
+    :*|*:|*[!0-9:]*) return 1 ;;
+  esac
+  case "$_f1:$_f2" in
+    *[!0:]*) return 1 ;;
+  esac
+  [ "$_m1" = "$_m2" ] && return 0
+  return 1
+}
+
+# 写入/更新 settings.bak（v2.2.5 四列格式：ns:key|orig_state|orig_val|written_val）
+# 首次记录保留真实原状态与原值（包括用户主动固定的 60Hz），后续仅更新 written_val。
+settings_bak_record() {
+  _sbr_ns=$1; _sbr_k=$2; _sbr_w=$3
+  _sbr_key="${_sbr_ns}:${_sbr_k}"
+  _sbr_prev=''
+  [ -f "$SBAK" ] && _sbr_prev=$(awk -F'|' -v p="$_sbr_key" '$1==p {l=$0} END {printf "%s", l}' "$SBAK" 2>/dev/null)
+  if [ -n "$_sbr_prev" ]; then
+    _sbr_rest=${_sbr_prev#*|}
+    case "$_sbr_rest" in
+      *'|'*'|'*)
+        _sbr_ost=${_sbr_rest%%|*}
+        _sbr_r2=${_sbr_rest#*|}
+        _sbr_oval=${_sbr_r2%%|*}
+        ;;
+      *)
+        # 兼容旧版 2 列格式 key|orig
+        if [ "$_sbr_rest" = "null" ] || [ -z "$_sbr_rest" ]; then
+          _sbr_ost='missing'; _sbr_oval=''
+        else
+          _sbr_ost='val'; _sbr_oval=$_sbr_rest
+        fi
+        ;;
+    esac
+  else
+    settings_probe_key "$_sbr_ns" "$_sbr_k" || return 1
+    _sbr_ost=$_SP_STATE
+    _sbr_oval=$_SP_VAL
+  fi
+  _sbr_tmp="$SBAK.tmp.$$"
+  if [ -f "$SBAK" ]; then
+    awk -F'|' -v p="$_sbr_key" '$1!=p' "$SBAK" > "$_sbr_tmp" 2>/dev/null || return 1
+  else
+    : > "$_sbr_tmp" 2>/dev/null || return 1
+  fi
+  printf '%s|%s|%s|%s\n' "$_sbr_key" "$_sbr_ost" "$_sbr_oval" "$_sbr_w" >> "$_sbr_tmp" 2>/dev/null || { rm -f "$_sbr_tmp" 2>/dev/null; return 1; }
+  mv -f "$_sbr_tmp" "$SBAK" 2>/dev/null || { rm -f "$_sbr_tmp" 2>/dev/null; return 1; }
+  return 0
+}
+
+_settings_bak_remove() {
+  _srm_key=$1
+  [ -f "$SBAK" ] || return 0
+  _srm_tmp="$SBAK.tmp.$$"
+  awk -F'|' -v p="$_srm_key" '$1!=p' "$SBAK" > "$_srm_tmp" 2>/dev/null || return 1
+  if [ -s "$_srm_tmp" ]; then
+    mv -f "$_srm_tmp" "$SBAK" 2>/dev/null || { rm -f "$_srm_tmp" 2>/dev/null; return 1; }
+  else
+    rm -f "$_srm_tmp" "$SBAK" 2>/dev/null
+  fi
+  return 0
+}
+
 setg() {
   ns=$1
   k=$2
   v=$3
   key="$ns:$k"
-  old=''
-  [ -f "$SBAK" ] && old=$(awk -F'|' -v p="$key" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
-  if [ -z "$old" ]; then
-    prev=$(fast_settings get "$ns" "$k" 2>/dev/null)
-    [ -z "$prev" ] && prev=null
-    printf '%s|%s\n' "$key" "$prev" >> "$SBAK" 2>/dev/null
-    old="$prev"
+  settings_probe_key "$ns" "$k" || { log warn "settings 服务不可用，跳过写入 $key"; return 1; }
+  if _settings_val_match "$_SP_STATE" "$_SP_VAL" "val" "$v"; then
+    return 0
   fi
-  [ "$old" = "$v" ] && return 0
-  # 当前值已等于目标值时不重复写入，避免每次切档/轮询都写 settings 并刷日志
-  cur=$(fast_settings get "$ns" "$k" 2>/dev/null | tr -d '\r')
-  [ "$cur" = "$v" ] && return 0
-  fast_settings put "$ns" "$k" "$v" >/dev/null 2>&1 || return 1
-  log setting "$key = $v"
-  return 0
+  settings_bak_record "$ns" "$k" "$v" || return 1
+  fast_settings put "$ns" "$k" "$v" >/dev/null 2>&1 || { log warn "settings 写入失败: $key=$v"; return 1; }
+  if settings_probe_key "$ns" "$k" && _settings_val_match "$_SP_STATE" "$_SP_VAL" "val" "$v"; then
+    log setting "$key = $v"
+    return 0
+  fi
+  log warn "settings 写入回读不符: $key 期望=$v 实读=${_SP_STATE}:${_SP_VAL}"
+  return 1
 }
 
 getg() {
   fast_settings get "$1" "$2" 2>/dev/null | head -n 1
 }
 
-restore_settings() {
-  # v2.0.17：无 settings 备份时也要清 SF 锁/Joyose 压制标记，不能提前 return
-  if [ -f "$SBAK" ]; then
-  while IFS='|' read -r key v; do
-    [ -n "$key" ] || continue
-    ns=${key%%:*}
-    k=${key#*:}
-    # v2.0.15 防备份污染：刷新率备份若是被 PowerKeeper 压过的低值(<=60)，
-    # 绝不写回（会永久锁 60），删除交还系统默认高刷管理
-    case "$k" in
-      min_refresh_rate|peak_refresh_rate|user_refresh_rate|miui_refresh_rate)
-        _vi=${v%%.*}
-        case "$_vi" in ''|*[!0-9]*) _vi=0 ;; esac
-        if [ "$v" = "null" ] || [ "$_vi" -le 60 ]; then
-          fast_settings delete "$ns" "$k" >/dev/null 2>&1
-        else
-          fast_settings put "$ns" "$k" "$v" >/dev/null 2>&1
-        fi
-        ;;
-      *)
-        if [ "$v" = "null" ]; then
-          fast_settings delete "$ns" "$k" >/dev/null 2>&1
-        else
-          fast_settings put "$ns" "$k" "$v" >/dev/null 2>&1
-        fi
-        ;;
-    esac
-  done < "$SBAK"
-  rm -f "$SBAK" 2>/dev/null
-  fi
-  if [ -f "$RUNDIR/sf.locked" ]; then
-    service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1
-    rm -f "$RUNDIR/sf.locked" 2>/dev/null
-  fi
-  if [ -f "$RUNDIR/joyose.suppressed" ]; then
-    cmd appops set com.xiaomi.joyose RUN_IN_BACKGROUND allow >/dev/null 2>&1
-    cmd appops set com.xiaomi.joyose RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
-    rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
-  fi
-  log info "settings 已还原"
-}
-
-# 按 settings.bak 精确还原单个键（供 ctl.sh / scened.sh 共用）
+# v2.2.5：按 settings.bak 逐项精确还原并回读核对；仅恢复仍由模块持有的值；失败保留快照不删除
 restore_setting_key() {
   _ns=$1; _k=$2; _key="${_ns}:${_k}"
   [ -f "$SBAK" ] || return 0
-  _orig=$(awk -F'|' -v p="$_key" '$1==p {v=$2} END {printf "%s", v}' "$SBAK" 2>/dev/null)
-  [ -n "$_orig" ] || return 0
-  # v2.0.15 防备份污染：刷新率原值若 <=60（被 PowerKeeper 压过时抓的），删除交还系统默认，绝不写回锁 60
-  case "$_k" in
-    min_refresh_rate|peak_refresh_rate|user_refresh_rate|miui_refresh_rate)
-      _oi=${_orig%%.*}
-      case "$_oi" in ''|*[!0-9]*) _oi=0 ;; esac
-      if [ "$_orig" = "null" ] || [ "$_oi" -le 60 ]; then
-        fast_settings delete "$_ns" "$_k" >/dev/null 2>&1
-        return 0
+  _line=$(awk -F'|' -v p="$_key" '$1==p {l=$0} END {printf "%s", l}' "$SBAK" 2>/dev/null)
+  [ -n "$_line" ] || return 0
+  _rest=${_line#*|}
+  _has_w=0; _wval=''
+  case "$_rest" in
+    *'|'*'|'*)
+      _ost=${_rest%%|*}
+      _r2=${_rest#*|}
+      _oval=${_r2%%|*}
+      _wval=${_r2#*|}
+      _has_w=1
+      ;;
+    *)
+      if [ "$_rest" = "null" ] || [ -z "$_rest" ]; then
+        _ost='missing'; _oval=''
+      else
+        _ost='val'; _oval=$_rest
       fi
       ;;
   esac
-  if [ "$_orig" = "null" ]; then
-    fast_settings delete "$_ns" "$_k" >/dev/null 2>&1
-  else
-    fast_settings put "$_ns" "$_k" "$_orig" >/dev/null 2>&1
+  if ! settings_probe_key "$_ns" "$_k"; then
+    log warn "settings 服务不可用，暂缓还原 $_key（保留快照）"
+    return 1
   fi
+  # 已处于原始状态：无需重复写入，直接清理该键快照
+  if _settings_val_match "$_SP_STATE" "$_SP_VAL" "$_ost" "$_oval"; then
+    _settings_bak_remove "$_key"
+    return 0
+  fi
+  # 归属核对：若存在 written_val 且当前值不再等于模块写入值，说明已被用户或外部工具修改，不擅自覆盖
+  if [ "$_has_w" = "1" ] && [ -n "$_wval" ]; then
+    if [ "$_wval" = "__DELETE__" ]; then
+      _wst='missing'; _wv=''
+    else
+      _wst='val'; _wv=$_wval
+    fi
+    if ! _settings_val_match "$_SP_STATE" "$_SP_VAL" "$_wst" "$_wv"; then
+      log warn "settings 还原让位: $_key 当前(${_SP_STATE}:${_SP_VAL})非本模块写入(${_wval})，保留外部修改"
+      _settings_bak_remove "$_key"
+      return 0
+    fi
+  fi
+  case "$_ost" in
+    missing)
+      fast_settings delete "$_ns" "$_k" >/dev/null 2>&1 || { log warn "settings 删除失败: $_key（保留快照）"; return 1; }
+      ;;
+    empty)
+      fast_settings put "$_ns" "$_k" "" >/dev/null 2>&1 || { log warn "settings 还原空值失败: $_key（保留快照）"; return 1; }
+      ;;
+    null_str)
+      fast_settings put "$_ns" "$_k" "null" >/dev/null 2>&1 || { log warn "settings 还原 null 字符串失败: $_key（保留快照）"; return 1; }
+      ;;
+    *)
+      fast_settings put "$_ns" "$_k" "$_oval" >/dev/null 2>&1 || { log warn "settings 还原失败: $_key=$_oval（保留快照）"; return 1; }
+      ;;
+  esac
+  if settings_probe_key "$_ns" "$_k" && _settings_val_match "$_SP_STATE" "$_SP_VAL" "$_ost" "$_oval"; then
+    _settings_bak_remove "$_key"
+    log restore "settings $_key -> ${_ost}:${_oval}"
+    return 0
+  fi
+  log warn "settings 还原回读不符: $_key 期望=${_ost}:${_oval} 实读=${_SP_STATE}:${_SP_VAL}（保留快照）"
+  return 1
+}
+
+# v2.2.5：Joyose AppOps 精确读取与归属还原（绝不盲目写 allow 覆盖用户原设置）
+JOYOSE_BAK=$RUNDIR/joyose.bak
+joyose_pkg_exists() {
+  cmd package path com.xiaomi.joyose >/dev/null 2>&1 && return 0
+  pm path com.xiaomi.joyose >/dev/null 2>&1 && return 0
+  return 1
+}
+joyose_op_get() {
+  _jog_op=$1
+  joyose_pkg_exists || return 2
+  _jog_out=$(cmd appops get com.xiaomi.joyose "$_jog_op" 2>&1) || return 1
+  case "$_jog_out" in
+    *"No operations."*) printf 'default'; return 0 ;;
+    *"Error"*|*"Exception"*|*"Unknown package"*|*"Can't find service"*) return 1 ;;
+  esac
+  _jog_m=$(printf '%s\n' "$_jog_out" | awk -v op="$_jog_op" '
+    index($0, op ":") > 0 {
+      sub(/^.*:[[:space:]]*/, "", $0)
+      sub(/[;[:space:]].*$/, "", $0)
+      print $0; exit
+    }')
+  case "$_jog_m" in
+    allow|ignore|default|deny|foreground) printf '%s' "$_jog_m"; return 0 ;;
+  esac
+  return 1
+}
+joyose_restore_common() {
+  _jr_fail=0
+  if [ -f "$JOYOSE_BAK" ]; then
+    _jr_keep="$JOYOSE_BAK.keep.$$"
+    : > "$_jr_keep" 2>/dev/null
+    while IFS='|' read -r _jop _jorig _jw; do
+      [ -n "$_jop" ] || continue
+      _jcur=$(joyose_op_get "$_jop")
+      _jrc=$?
+      if [ "$_jrc" -eq 2 ]; then
+        log warn "joyose 包不存在，跳过还原 $_jop"
+        continue
+      elif [ "$_jrc" -ne 0 ]; then
+        log warn "joyose 读取当前状态失败($_jop)，保留备份待重试"
+        printf '%s|%s|%s\n' "$_jop" "$_jorig" "$_jw" >> "$_jr_keep" 2>/dev/null
+        _jr_fail=1
+        continue
+      fi
+      if [ "$_jcur" = "$_jorig" ]; then
+        continue
+      fi
+      if [ -n "$_jw" ] && [ "$_jcur" != "$_jw" ]; then
+        log warn "joyose 还原让位: $_jop 当前($_jcur)非本模块写入($_jw)，保留外部修改"
+        continue
+      fi
+      if cmd appops set com.xiaomi.joyose "$_jop" "$_jorig" >/dev/null 2>&1; then
+        _jafter=$(joyose_op_get "$_jop" 2>/dev/null) || _jafter=''
+        if [ "$_jafter" = "$_jorig" ]; then
+          log restore "joyose $_jop -> $_jorig"
+        else
+          log warn "joyose 还原回读不符: $_jop 期望=$_jorig 实读=${_jafter:-空}（保留备份）"
+          printf '%s|%s|%s\n' "$_jop" "$_jorig" "$_jw" >> "$_jr_keep" 2>/dev/null
+          _jr_fail=1
+        fi
+      else
+        log warn "joyose 还原写入失败: $_jop -> $_jorig（保留备份）"
+        printf '%s|%s|%s\n' "$_jop" "$_jorig" "$_jw" >> "$_jr_keep" 2>/dev/null
+        _jr_fail=1
+      fi
+    done < "$JOYOSE_BAK"
+    if [ -s "$_jr_keep" ]; then
+      mv -f "$_jr_keep" "$JOYOSE_BAK" 2>/dev/null
+    else
+      rm -f "$_jr_keep" "$JOYOSE_BAK" "$RUNDIR/joyose.suppressed" 2>/dev/null
+    fi
+  elif [ -f "$RUNDIR/joyose.suppressed" ]; then
+    # 无原值备份（旧版升级残留）时不猜测原值，仅提示并移除旧标记
+    log warn "joyose 缺少原值备份，为避免覆盖用户原设置未盲写 allow"
+    rm -f "$RUNDIR/joyose.suppressed" 2>/dev/null
+  fi
+  return "$_jr_fail"
+}
+
+restore_settings() {
+  _rs_fail=0
+  if [ -f "$SBAK" ]; then
+    _rs_keys=$(awk -F'|' '$1!="" {print $1}' "$SBAK" 2>/dev/null | sort -u)
+    for _rsk in $_rs_keys; do
+      _rns=${_rsk%%:*}
+      _rk=${_rsk#*:}
+      restore_setting_key "$_rns" "$_rk" || _rs_fail=1
+    done
+  fi
+  if [ -f "$RUNDIR/sf.locked" ]; then
+    if service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; then
+      rm -f "$RUNDIR/sf.locked" 2>/dev/null
+    else
+      log warn "SurfaceFlinger 1035 解锁失败，保留 sf.locked 待重试"
+      _rs_fail=1
+    fi
+  fi
+  joyose_restore_common || _rs_fail=1
+  if [ "$_rs_fail" = "0" ]; then
+    log info "settings 已全部验证还原"
+    return 0
+  fi
+  log warn "settings 部分项还原未完成，已保留快照供重试"
+  return 1
 }
 
 restore_all() {
@@ -783,21 +1075,30 @@ restore_all() {
             mine_del "cpu.$_pol_id"
             continue
           fi
-          # v2.1.6 完善（bug #5）：还原目标优先硬件满血 cpuinfo_max_freq——
-          # backup 快照可能抓到开机/温控瞬时残血值（v2.0.14 实测 1600/1500/600MHz 焊死教训），
-          # 写回快照低值等于替系统永久限频；释放满血后原厂温控/PowerKeeper 自行重新施加限制。
-          # 仅满血不可读时兜底用快照值。
+          # v2.3.0：还原必须写回模块首次写入前的原值，而不是硬件满血。
+          # 原值只能代表当时原厂/系统的限制；用 hwmax 会越过原厂温控上限。
+          # 仅当快照无效时，才用可读的硬件满血兜底；快照高于 hwmax 时按 hwmax 截断。
           _target=$v
           _hwf="${_pol_dir}/cpuinfo_max_freq"
           _hwv=''
           [ -r "$_hwf" ] && IFS= read -r _hwv < "$_hwf" 2>/dev/null
           _hwv=${_hwv%%$'\r'*}
-          case "$_hwv" in ''|*[!0-9]*) ;; *) _target=$_hwv ;; esac
+          case "$_hwv" in ''|*[!0-9]*) _hwv='' ;; esac
           case "$_target" in
             ''|*[!0-9]*)
-              warn_always "CPU 还原失败: $_pol_id 还原目标无效，保留恢复记录"
-              _restore_pending=1
-              continue
+              if [ -n "$_hwv" ]; then
+                warn_always "CPU 还原快照无效: $_pol_id，回退硬件满血 $_hwv"
+                _target=$_hwv
+              else
+                warn_always "CPU 还原失败: $_pol_id 还原目标无效，保留恢复记录"
+                _restore_pending=1
+                continue
+              fi
+              ;;
+            *)
+              if [ -n "$_hwv" ] && [ "$_target" -gt "$_hwv" ]; then
+                _target=$_hwv
+              fi
               ;;
           esac
           if ! printf '%s\n' "$_target" > "$n" 2>/dev/null; then
@@ -841,7 +1142,7 @@ restore_all() {
     done
   fi
   rm -f "$RUNDIR/bypass.state" "$RUNDIR/nodes.state" 2>/dev/null
-  restore_settings
+  restore_settings || _restore_pending=1
   if [ "$_restore_pending" -ne 0 ]; then
     warn_always "恢复未完成：仍有节点无法确认归属或写入回读失败；已保留可重试记录"
     return 1
@@ -896,12 +1197,26 @@ batt_temp_c() {
     [ -r "$f" ] || continue
     IFS= read -r t < "$f" 2>/dev/null || continue
     t=${t%%$'\r'*}
-    case "$t" in ''|*[!0-9-]*) continue ;; esac
+    case "$t" in ''|-|*[!0-9-]*|?*-*) continue ;; esac
     [ "$t" -gt 100 ] && t=$((t / 10))
     printf '%s' "$t"
     return 0
   done
   printf '0'
+}
+
+# v2.3.0：电池温度有效性（与 batt_temp_c 相同解析口径）。
+# 节点缺失/不可读时返回非零，调用方不应把 0°C 当成“已降温”而清除过热闩锁。
+batt_temp_valid() {
+  for f in /sys/class/power_supply/battery/temp /sys/class/power_supply/bms/temp; do
+    [ -r "$f" ] || continue
+    IFS= read -r t < "$f" 2>/dev/null || continue
+    t=${t%%$'\r'*}
+    case "$t" in ''|-|*[!0-9-]*|?*-*) continue ;; esac
+    [ "$t" -gt 100 ] && t=$((t / 10))
+    [ "$t" -ge 0 ] && [ "$t" -le 150 ] && return 0
+  done
+  return 1
 }
 
 batt_power_mw() {
@@ -1241,30 +1556,47 @@ screen_state() {
 
 # ---- 零 fork 温度采集（单次遍历 50+ thermal_zone 仅需 <5ms）----
 temp_zone_match() {
+  # v2.3.0：不再匹配泛化的 mtkts*（mtktsbattery/mtktscharger/mtktspa/mtkts5g 都会被误收进 CPU 口径）。
+  # 只允许 CPU/SoC/GPU/AP 明确命名的温区；其余温区只参与 HARD_THERMAL_ALL_C 的全局最高温。
   case "$1" in
-    *[Cc][Pp][Uu]*|*[Ss][Oo][Cc]*|*[Aa][Pp]_[Tt][Hh][Ee][Rr][Mm]*|*[Aa][Pp]-[Tt][Jj]*|*[Mm][Tt][Kk][Tt][Ss]*|*[Gg][Pp][Uu]*|*[Xx][Pp][Uu]*) return 0 ;;
+    *[Cc][Pp][Uu]*|*[Ss][Oo][Cc]*|*[Aa][Pp]_[Tt][Hh][Ee][Rr][Mm]*|*[Aa][Pp]-[Tt][Jj]*|*[Gg][Pp][Uu]*|*[Xx][Pp][Uu]*|*[Mm][Tt][Kk][Tt][Ss][Aa][Pp]*) return 0 ;;
   esac
   return 1
 }
 
-temp_report() {
-  cm=0
-  am=0
-  for z in /sys/class/thermal/thermal_zone*; do
+# v2.2.5：分离目标 CPU/SoC 传感器与全局最高温，无有效读数时明确标记 valid=0 与 -1（绝不把未知当低温）
+temp_report_detail() {
+  _tr_cm=-1
+  _tr_am=-1
+  _tr_valid=0
+  _tr_zone='unknown'
+  _tr_root=${THERMAL_ZONE_ROOT:-/sys/class/thermal}
+  for z in "$_tr_root"/thermal_zone*; do
     [ -r "$z/temp" ] || continue
     IFS= read -r t < "$z/temp" 2>/dev/null || continue
     t=${t%%$'\r'*}
     case "$t" in ''|*[!0-9-]*) continue ;; esac
     [ "$t" -gt 1000 ] && t=$((t / 1000))
     [ "$t" -lt 0 ] && continue
-    [ "$t" -gt 200 ] && continue
-    [ "$t" -gt "$am" ] && am=$t
+    [ "$t" -gt 150 ] && continue
+    [ "$t" -gt "$_tr_am" ] && _tr_am=$t
+    ty=''
     [ -r "$z/type" ] && IFS= read -r ty < "$z/type" 2>/dev/null || ty=''
+    ty=${ty%%$'\r'*}
     temp_zone_match "$ty" || continue
-    [ "$t" -gt "$cm" ] && cm=$t
+    _tr_valid=1
+    if [ "$t" -gt "$_tr_cm" ]; then
+      _tr_cm=$t
+      _tr_zone=${ty:-matched}
+    fi
   done
-  [ "$cm" -le 0 ] && cm=$am
-  printf '%s %s' "$cm" "$am"
+  printf '%s %s %s %s' "$_tr_cm" "$_tr_am" "$_tr_valid" "$_tr_zone"
+}
+
+temp_report() {
+  _trd=$(temp_report_detail)
+  set -- $_trd
+  printf '%s %s' "${1:--1}" "${2:--1}"
 }
 
 cpu_temp_c() {
