@@ -759,6 +759,12 @@ settings_bak_record() {
   _sbr_key="${_sbr_ns}:${_sbr_k}"
   _sbr_prev=''
   [ -f "$SBAK" ] && _sbr_prev=$(awk -F'|' -v p="$_sbr_key" '$1==p {l=$0} END {printf "%s", l}' "$SBAK" 2>/dev/null)
+  # v2.3.1：系统省电模式强制 60 期间，禁止把 60 首次记成「用户原值」（防脏备份）。
+  # 已有备份仍允许更新 written 归属列，保持原值不动。
+  if [ -z "$_sbr_prev" ] && is_refresh_settings_key "$_sbr_key" && sys_saver_on; then
+    log warn "系统省电模式中，跳过刷新率键备份与写入: $_sbr_key"
+    return 1
+  fi
   if [ -n "$_sbr_prev" ]; then
     _sbr_rest=${_sbr_prev#*|}
     case "$_sbr_rest" in
@@ -828,6 +834,26 @@ getg() {
   fast_settings get "$1" "$2" 2>/dev/null | head -n 1
 }
 
+# ---- v2.3.1：系统省电模式感知 ----
+# 系统省电模式（HyperOS/MIUI/AOSP）会把刷新率强制成 60；此期间模块写入刷新率键
+# 会把 60 脏值备份成「用户原值」，省电退出后还原把 60 焊死（回不去高刷）。
+# 规则：省电期间对刷新率键不备份、不写入、不还原；退出沿按省电前快照自动恢复。
+sys_saver_on() {
+  _sv=$(fast_settings get global low_power 2>/dev/null | head -n 1 | tr -d '\r')
+  case "$_sv" in 1|true|on) return 0 ;; esac
+  for _svp in sys.power_save persist.sys.power_save sys.power_super_save persist.sys.power_super_save; do
+    case "$(getprop "$_svp" 2>/dev/null)" in 1|true|on) return 0 ;; esac
+  done
+  return 1
+}
+
+is_refresh_settings_key() {
+  case "$1" in
+    system:peak_refresh_rate|system:min_refresh_rate|secure:user_refresh_rate|secure:miui_refresh_rate) return 0 ;;
+  esac
+  return 1
+}
+
 # v2.2.5：按 settings.bak 逐项精确还原并回读核对；仅恢复仍由模块持有的值；失败保留快照不删除
 restore_setting_key() {
   _ns=$1; _k=$2; _key="${_ns}:${_k}"
@@ -854,6 +880,11 @@ restore_setting_key() {
   esac
   if ! settings_probe_key "$_ns" "$_k"; then
     log warn "settings 服务不可用，暂缓还原 $_key（保留快照）"
+    return 1
+  fi
+  # v2.3.1：系统省电模式期间暂缓还原刷新率键（省电正强制 60，此刻还原=交脏值/打架）
+  if is_refresh_settings_key "$_key" && sys_saver_on; then
+    log warn "系统省电模式中，暂缓还原 $_key（保留快照）"
     return 1
   fi
   # 已处于原始状态：无需重复写入，直接清理该键快照
@@ -895,6 +926,118 @@ restore_setting_key() {
   fi
   log warn "settings 还原回读不符: $_key 期望=${_ost}:${_oval} 实读=${_SP_STATE}:${_SP_VAL}（保留快照）"
   return 1
+}
+
+# ---- v2.3.1：系统省电模式切换沿监控（防 60 焊死 + 退出自动恢复） ----
+SAVER_MARK=$RUNDIR/saver.on
+SAVER_SNAP=$RUNDIR/refresh.pre_saver
+
+_saver_snap_key() {
+  # $1=ns:key；写入快照行 ns:key=value（value 为 - 表示当时键缺失）
+  _ssk_k=$1
+  _ssk_ns=${_ssk_k%%:*}; _ssk_key=${_ssk_k#*:}
+  if settings_probe_key "$_ssk_ns" "$_ssk_key" 2>/dev/null; then
+    case "$_SP_STATE" in
+      missing|empty) _ssk_v='-' ;;
+      *) _ssk_v=$_SP_VAL ;;
+    esac
+  else
+    _ssk_v='-'
+  fi
+  printf '%s=%s\n' "$_ssk_k" "$_ssk_v"
+}
+
+# 省电关闭期间滚动记录「真实用户刷新率」；卡在 60 的值不入快照（避免把卡死值当原值）
+saver_snapshot_refresh() {
+  _ssr_now=$(_saver_snap_key secure:user_refresh_rate)
+  _ssr_now="$_ssr_now
+$(_saver_snap_key secure:miui_refresh_rate)
+$(_saver_snap_key system:peak_refresh_rate)
+$(_saver_snap_key system:min_refresh_rate)"
+  # 四键全是 60/缺失视作可疑（疑似卡死或省电残留），保留旧快照不覆盖
+  _ssr_high=0
+  for _ssr_l in $_ssr_now; do
+    case "$_ssr_l" in
+      *=*)
+        case "${_ssr_l#*=}" in
+          60|60.0|-|'') ;;
+          *) _ssr_high=1 ;;
+        esac
+        ;;
+    esac
+  done
+  [ "$_ssr_high" = "1" ] || return 0
+  printf '%s\n' "$_ssr_now" > "$SAVER_SNAP" 2>/dev/null || true
+}
+
+# 省电退出沿：若仍卡在 60，按省电前快照恢复（或回退 GAME_REFRESH_HZ），并清理脏备份
+saver_recover_refresh() {
+  _sr_cur=$(fast_settings get secure user_refresh_rate 2>/dev/null | head -n 1 | tr -d '\r')
+  _sr_cur=${_sr_cur%%.*}
+  _sr_peak=$(fast_settings get system peak_refresh_rate 2>/dev/null | head -n 1 | tr -d '\r')
+  _sr_peak=${_sr_peak%%.*}
+  # 仅当「user=60 且 peak<=60」的省电强制特征才介入；用户主动 60（peak 仍 120）不打扰
+  [ "$_sr_cur" = "60" ] || { rm -f "$SAVER_SNAP" 2>/dev/null; return 0; }
+  case "$_sr_peak" in 60|60.0|-|'') ;; *) rm -f "$SAVER_SNAP" 2>/dev/null; return 0 ;; esac
+
+  _sr_src=''
+  [ -f "$SAVER_SNAP" ] && _sr_src=$(cat "$SAVER_SNAP" 2>/dev/null)
+  if [ -z "$_sr_src" ]; then
+    _sr_hz=$(num "$(cfg_get GAME_REFRESH_HZ 120)")
+    [ "$_sr_hz" -ge 60 ] && [ "$_sr_hz" -le 165 ] || _sr_hz=120
+    _sr_src="secure:user_refresh_rate=$_sr_hz
+secure:miui_refresh_rate=$_sr_hz
+system:peak_refresh_rate=$_sr_hz
+system:min_refresh_rate=-"
+    log warn "无省电前快照，按 GAME_REFRESH_HZ=$_sr_hz 恢复卡死的 60Hz"
+  else
+    log set "系统省电退出，按省电前快照恢复刷新率"
+  fi
+
+  printf '%s\n' "$_sr_src" | while IFS= read -r _sr_line; do
+    case "$_sr_line" in
+      *=*)
+        _sr_k=${_sr_line%%=*}; _sr_v=${_sr_line#*=}
+        _sr_ns=${_sr_k%%:*}; _sr_key=${_sr_k#*:}
+        # 清掉该键全部备份（含省电期记下的脏 orig），防止后续还原再写 60
+        _settings_bak_remove "$_sr_k" 2>/dev/null
+        if [ "$_sr_v" = "-" ]; then
+          fast_settings delete "$_sr_ns" "$_sr_key" >/dev/null 2>&1 || true
+        else
+          fast_settings put "$_sr_ns" "$_sr_key" "$_sr_v" >/dev/null 2>&1 || true
+        fi
+        ;;
+    esac
+  done
+  # 释放可能残留的 SF 1035 模式锁（曾把屏幕钉在 60Hz 模式）
+  if [ -f "$RUNDIR/sf.locked" ]; then
+    service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1 || true
+    rm -f "$RUNDIR/sf.locked" 2>/dev/null
+  fi
+  rm -f "$SAVER_SNAP" "$SAVER_MARK" 2>/dev/null
+  return 0
+}
+
+# 每 tick 调用：跟踪系统省电模式 on/off 沿
+saver_watch() {
+  if sys_saver_on; then
+    if [ ! -f "$SAVER_MARK" ]; then
+      printf '1\n' > "$SAVER_MARK" 2>/dev/null
+      log info "系统省电模式开启：暂停刷新率写入/备份，让位不硬顶"
+      # 释放 SF 模式锁（省电期与系统强制 60 打架没意义）；settings 还原暂缓由守卫处理
+      if [ -f "$RUNDIR/sf.locked" ]; then
+        service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1 || true
+        rm -f "$RUNDIR/sf.locked" 2>/dev/null
+      fi
+    fi
+  else
+    if [ -f "$SAVER_MARK" ]; then
+      rm -f "$SAVER_MARK" 2>/dev/null
+      saver_recover_refresh
+    else
+      saver_snapshot_refresh
+    fi
+  fi
 }
 
 # v2.2.5：Joyose AppOps 精确读取与归属还原（绝不盲目写 allow 覆盖用户原设置）

@@ -583,6 +583,9 @@ last_maint=0
 while :; do
   module_disabled && shutdown_restore
 
+  # v2.3.1：系统省电模式沿监控（省电期暂停刷新率写入/备份，退出沿自动恢复防 60 焊死）
+  saver_watch
+
   # 每轮重读配置：WebUI/ctl.sh 改配置后立即生效，不再残留旧的 BYPASS_CHG 等值
   cfg_load
   if ! is_on "$(cfg_get SCENE_ENABLE 1)"; then

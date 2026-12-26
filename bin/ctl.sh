@@ -328,6 +328,13 @@ perf_fence() {
   _pf_req=${2:-}
   module_disabled && return 0
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
+  # v2.3.1：系统省电模式强制 60 期间让位不硬顶，且不备份刷新率键（防 60 脏值入档）
+  if sys_saver_on; then
+    if [ -f "$RUNDIR/sf.locked" ]; then
+      service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1 && rm -f "$RUNDIR/sf.locked" 2>/dev/null
+    fi
+    return 0
+  fi
   if ! device_ok; then
     log warn "机型不匹配，跳过刷新率围栏写入"
     perf_unfence >/dev/null 2>&1 || true
