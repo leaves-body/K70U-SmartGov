@@ -664,6 +664,12 @@ do_telemetry() {
   [ -z "$_mv" ] && _mv=2.2.6
   printf '"version":"%s",' "$_mv"
   printf '"api_version":%s,' "${SMARTGOV_API_VERSION:-2}"
+  _dev_name=$(read_device_field DEVICE_NAME)
+  _dev_code=$(read_device_field DEVICE_CODENAME)
+  _dev_model=$(read_device_field DEVICE_MODEL)
+  printf '"device_name":"%s",' "$(json_esc "$_dev_name")"
+  printf '"device_codename":"%s",' "$(json_esc "$_dev_code")"
+  printf '"device_model":"%s",' "$(json_esc "$_dev_model")"
   printf '"enabled":%s,' "$enabled"
   printf '"disable_reason":"%s",' "$(json_esc "$_dis_reason")"
   printf '"boot_stage":"%s",' "$(json_esc "$_b_stage")"
@@ -1304,10 +1310,10 @@ case "$CMD" in
     daemon_stop
     joyose_restore
     if restore_all; then
-      rm -f "$REFRESH_STAMP" "$RUNDIR/gpu.state" 2>/dev/null
-      printf '已还原全部可确认归属的内核节点与系统设置\n'
+      rm -f "$REFRESH_STAMP" 2>/dev/null
+      printf '已还原全部可确认归属的内核节点与系统设置（调度守护已停止，随时可重新启动）\n'
     else
-      printf 'ERROR 部分参数未能安全还原；已保留恢复记录，请查看 module.log\n' >&2
+      printf 'ERROR 部分参数未能安全还原（%s）；已保留恢复记录，请查看 module.log\n' "${_RESTORE_FAIL_SUMMARY:-详见日志}" >&2
       exit 1
     fi
     ;;
@@ -1318,7 +1324,7 @@ case "$CMD" in
     joyose_restore
     _dis_ts=$(date '+%m-%d %H:%M:%S' 2>/dev/null || echo 'unknown')
     if restore_all; then
-      rm -f "$REFRESH_STAMP" "$RUNDIR/gpu.state" 2>/dev/null
+      rm -f "$REFRESH_STAMP" 2>/dev/null
       {
         printf 'reason=user\n'
         printf 'disabled_at=%s\n' "$_dis_ts"
@@ -1332,7 +1338,7 @@ case "$CMD" in
         printf 'disabled_at=%s\n' "$_dis_ts"
       } > "$RUNDIR/user.disabled" 2>/dev/null
       touch "$RUNDIR/disabled" 2>/dev/null
-      printf '模块已停止调度，但部分参数未能安全还原；恢复记录已保留\n' >&2
+      printf '模块已停止调度，但部分参数未能安全还原（%s）；恢复记录已保留\n' "${_RESTORE_FAIL_SUMMARY:-详见日志}" >&2
       exit 1
     fi
     ;;
@@ -1440,7 +1446,7 @@ case "$CMD" in
     ;;
 
   *)
-    printf 'K70U 智能省电流畅调度 v2.3.0\n'
+    printf 'K70U 智能省电流畅调度 v2.3.1\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'

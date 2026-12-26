@@ -151,6 +151,7 @@ else
   [ -f "$RUNDIR/backup.tsv" ] && while IFS='|' read -r n v; do
     [ -n "$n" ] && [ -f "$n" ] || continue
     case "$n" in
+      /proc/ppm/policy/hard_userlimit_*|/proc/gpufreqv2/*|/proc/gpufreq/*|/sys/module/ged/parameters/gpu_cust_upbound_freq|/sys/class/devfreq/*/max_freq) continue ;;
       */input_suspend) printf '0\n' > "$n" 2>/dev/null ;;
       */charging_enabled|*/en_power_path) printf '1\n' > "$n" 2>/dev/null ;;
       */scaling_max_freq)

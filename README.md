@@ -20,7 +20,7 @@
     <a href="https://github.com/leaves-body/K70U-SmartGov/issues"><img alt="issues" src="https://img.shields.io/github/issues/leaves-body/K70U-SmartGov?label=issues&color=2f3640&labelColor=555" /></a>
     <img alt="android" src="https://img.shields.io/badge/Android-14%2B-3ddc84?labelColor=555" />
     <img alt="root" src="https://img.shields.io/badge/Magisk%20KernelSU%20APatch-8b5cf6?labelColor=555" />
-    <img alt="version" src="https://img.shields.io/badge/version-v2.3.0-3277f6?labelColor=555" />
+    <img alt="version" src="https://img.shields.io/badge/version-v2.3.1-3277f6?labelColor=555" />
   </p>
 </div>
 
@@ -103,7 +103,11 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 ## 更新日志
 
-### v2.3.0（当前版本）—— 恢复链、机型守卫、状态机与调校修复合集 · 配套 Manager v1.3.0
+### v2.3.1（当前版本）—— 小蝶桌宠 · 恢复与卸载加固 · 配套 Manager v1.3.1
+- **恢复与卸载**：恢复失败输出精准摘要（如实标注未还原节点，不误报「全部还原成功」）；节点只写不盲写（路径校验 + 写后回读）；`uninstall` 跳过内核节点、只清模块自身键，绝不碰系统设置。
+- **配套 Manager v1.3.1**：像素风小蝶桌宠上线（待机 / 挥手 / 跳跃 / 坐 / 趴 / 睡 / 比心 / 工作 8 动作，hero / dock / float 三模式，可拖拽、夜间模式）；桥接安全加固补全（启动环境探针白名单修正、FgHook 亮屏 60s 心跳保活、`openRootManager` 白名单拉起 Root 管理器、外链 http/https 校验、全部 JS 桥接 `isTrustedPage` 校验、Android 8/9 备份导出回退应用专属目录）。
+
+### v2.3.0 —— 恢复链、机型守卫、状态机与调校修复合集 · 配套 Manager v1.3.0
 - **恢复与守卫**：CPU/GPU 释放写回原值、不再越原厂上限；恢复链保留现场（4 列 `settings.bak` 精确还原、失败不删快照）；移除 Joyose 盲写、按归属还原；机型守卫全链路落实（非 rothko 只装文件不生效）；Bootloop 保护加固；不再反复覆盖用户配置。
 - **状态机与 API**：`settings` 备份/恢复闭环（区分缺失/空值/null）；刷新率还原不破坏固定 60Hz；Joyose AppOps 真实备份；温度传感器有效性校验与保守降级；节点写入统一回读；CPU 三簇严格拓扑校验；`setbatch_reload` 退出码约定（2/3/4，APPLY_ERR 如实提示「已保存未回滚」）；`SMARTGOV_API_VERSION=2` 显式契约。
 - **调校与体验**：`REFRESH_LOCK_SCOPE` 刷新率锁作用范围可选；省电档 CPU 封顶 45/50/80、GPU 省电档 45%；游戏稳帧门 41→46°C；退出分应用 60Hz 锁 ≤3 秒恢复；孤儿低刷键清理收窄到接管键；60Hz 重申仅在 >60Hz 时触发；温控映射补全（`chgheat_unknown` / `game_heat` / `sensor_unknown` 等）。

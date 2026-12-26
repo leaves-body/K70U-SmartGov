@@ -25,10 +25,10 @@ esac
 if [ "$HIT" = "1" ]; then
   ui_print " 机型检测: 通过"
 else
-  ui_print " ! 未能识别为 K70 至尊版"
-  ui_print "   device=$DEV model=$MODEL platform=$PLAT"
-  ui_print " ! 模块仍会安装，但运行脚本将自动跳过所有改动"
-  ui_print "   （不会写入任何内核节点，安全）"
+  ui_print " ! 未能识别为 Redmi K70 至尊版 (rothko / 2407FRK8EC)"
+  ui_print "   当前设备: device=${DEV:-unknown} model=${MODEL:-unknown} platform=${PLAT:-unknown}"
+  ui_print "------------------------------------------"
+  abort " ! 机型不匹配，已中止安装（本模块仅适用于 Redmi K70 至尊版）"
 fi
 
 # ---- 冲突检测（来自 Soc智能限频 的安全机制）----
@@ -53,6 +53,16 @@ ui_print " Android API: ${API:-unknown} / KernelSU: ${KSU_VER:-unknown}"
 
 # 运行数据放模块目录外，升级不丢用户配置，并自动补全新增配置项
 mkdir -p "$RUNDIR/log" 2>/dev/null
+# v2.3.0：安装阶段识别当前机型并持久化到 $RUNDIR/device.info，供 ctl.sh telemetry 与 App 同步显示
+_det_name=''
+if [ -f "$MODPATH/bin/common.sh" ]; then
+  if ( . "$MODPATH/bin/common.sh" && save_device_info ) </dev/null >/dev/null 2>&1; then
+    _det_name=$(awk -F'=' '$1=="DEVICE_NAME" {print substr($0, 13); exit}' "$RUNDIR/device.info" 2>/dev/null | tr -d '\r\n')
+  fi
+fi
+[ -z "$_det_name" ] && _det_name=$(getprop ro.product.marketname 2>/dev/null | tr -d '\r\n')
+[ -z "$_det_name" ] && _det_name=${MODEL:-${DEV:-unknown}}
+ui_print " 识别机型: $_det_name (${DEV:-unknown} / ${MODEL:-unknown})"
 if [ ! -f "$RUNDIR/config.cfg" ]; then
   cp "$MODPATH/config.cfg" "$RUNDIR/config.cfg" 2>/dev/null
   ui_print " 已生成配置: $RUNDIR/config.cfg"
@@ -188,14 +198,6 @@ ui_print " 配置文件: $RUNDIR/config.cfg"
 ui_print " 管理命令: su -c 'sh /data/adb/modules/k70u_smartgov/bin/ctl.sh status'"
 ui_print " 管理器内点 Action 循环切档，WebUI 支持实时遥测与分应用策略"
 ui_print " 重要提醒: 请勿与 Scene 等调度工具同时开启频率控制（双路径会打架）"
-# v2.3.0：非目标机型只安装文件，不热重载、不启动守护
-if [ "$HIT" != "1" ]; then
-  sh "$MODPATH/bin/ctl.sh" daemon-stop >/dev/null 2>&1
-  rm -f "$RUNDIR/scened.pid" 2>/dev/null
-  ui_print " 机型不匹配：已安装文件，但不会应用任何参数/启动守护"
-  ui_print "------------------------------------------"
-  exit 0
-fi
 
 # 若当前已开机（如临时 Root 覆盖刷入），仅在未停用时热重启守护；绝不强制启用已停用模块，也不强制 release GPU 顶穿原厂
 if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then

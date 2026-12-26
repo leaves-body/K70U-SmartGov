@@ -571,6 +571,7 @@ node_orig() {
 node_backup() {
   _bn=$1
   [ -f "$_bn" ] || return 1
+  _w_is_writeonly "$_bn" && return 0
   if [ -f "$BAK" ] && awk -F'|' -v k="$_bn" '$1 == k { f=1; exit } END { exit !f }' "$BAK" 2>/dev/null; then
     return 0
   fi
@@ -1002,9 +1003,23 @@ restore_settings() {
   return 1
 }
 
+_restore_add_fail() {
+  _raf_item=$1
+  [ -n "$_raf_item" ] || return 0
+  if [ -z "$_RESTORE_FAIL_SUMMARY" ]; then
+    _RESTORE_FAIL_SUMMARY="$_raf_item"
+  else
+    case ",$_RESTORE_FAIL_SUMMARY," in
+      *",$_raf_item,"*) ;;
+      *) _RESTORE_FAIL_SUMMARY="${_RESTORE_FAIL_SUMMARY}, $_raf_item" ;;
+    esac
+  fi
+}
+
 restore_all() {
-  # v2.1.5：任何恢复失败都保留必要快照与归属记录，供后续重试。
+  # v2.3.0-fix：修复 CPU 释放后无归属死锁、GPU/只写节点误落通用分支盲写、逐行保留失败快照与精准失败摘要
   _restore_pending=0
+  _RESTORE_FAIL_SUMMARY=''
   # 清理恒温充电 / 旁路供电 / DDR / 内核降噪 / 联动状态标记（节点与设置原值由下方 $BAK/$SBAK 自动还原）
   rm -f "$RUNDIR/fast_chg.active" "$RUNDIR/bypass_chg.active" "$RUNDIR/ddr_floor.active" "$RUNDIR/ktrace.applied" "$RUNDIR/hyperos_link.active" "$RUNDIR/last_apply.ok" 2>/dev/null
   # v2.2.2：统一在 restore_all 内按原始快照精确还原 ZRAM swappiness（停用/卸载/手动还原一致）
@@ -1020,10 +1035,12 @@ restore_all() {
         _zram_restored=1
       else
         warn_always "ZRAM swappiness 还原回读不符: 期望 $_zram_orig 实读 ${_zram_after:-空}，保留恢复记录"
+        _restore_add_fail "ZRAM(swappiness)"
         _restore_pending=1
       fi
     else
       warn_always "ZRAM swappiness 还原暂缓: 缺少原值快照或节点不可写，保留恢复记录"
+      _restore_add_fail "ZRAM(swappiness)"
       _restore_pending=1
     fi
   fi
@@ -1031,17 +1048,36 @@ restore_all() {
   ppm_restore
   for _idx in 0 1 2; do
     _left=$(mine_get "ppm.$_idx" 2>/dev/null) || _left=''
-    [ -n "$_left" ] && _restore_pending=1
+    if [ -n "$_left" ]; then
+      _restore_add_fail "PPM(cluster$_idx)"
+      _restore_pending=1
+    fi
   done
   if [ -f "$RUNDIR/gpu.state" ] && [ -f "$K70U_ROOT/bin/gpu.sh" ]; then
     # v2.1.6 完善：恢复/卸载走 gpu.sh restore（归属让位释放），不走手动 release 的
     # 全量强制清理——他方改写过的 GPU 节点一律保留，绝不顶穿。
-    sh "$K70U_ROOT/bin/gpu.sh" restore >/dev/null 2>&1 || _restore_pending=1
+    if ! sh "$K70U_ROOT/bin/gpu.sh" restore >/dev/null 2>&1; then
+      _restore_add_fail "GPU上限"
+      _restore_pending=1
+    fi
   fi
   if [ -f "$BAK" ]; then
+    _bak_keep="$BAK.keep.$$"
+    : > "$_bak_keep" 2>/dev/null
     while IFS='|' read -r n v; do
       [ -n "$n" ] && [ -f "$n" ] || continue
       case "$n" in
+        /proc/ppm/policy/hard_userlimit_*|/proc/gpufreqv2/*|/proc/gpufreq/*)
+          # 已由 ppm_restore / gpu.sh restore 专门处理，绝不把只写/调试节点当作普通节点写回
+          continue
+          ;;
+        /sys/module/ged/parameters/gpu_cust_upbound_freq|/sys/class/devfreq/*/max_freq)
+          # 已由 gpu.sh restore 按归属处理；若 gpu.state 仍在（如让位给原厂温控），保留原值供后续使用但不报失败
+          if [ -f "$RUNDIR/gpu.state" ]; then
+            printf '%s|%s\n' "$n" "$v" >> "$_bak_keep" 2>/dev/null
+          fi
+          continue
+          ;;
         */input_suspend)
           # 充电节点永远还原为「允许充电」，绝不能把备份里的 1（断充）写回去
           printf '0\n' > "$n" 2>/dev/null
@@ -1053,20 +1089,16 @@ restore_all() {
           _pol_dir=${n%/*}
           _pol_id=${_pol_dir##*/}
           _cmine=$(mine_get "cpu.$_pol_id" 2>/dev/null) || _cmine=''
-          IFS= read -r _ccur < "$n" 2>/dev/null || _ccur=''
-          _ccur=${_ccur%%$'\r'*}
-          # v2.1.6 完善（bug #7）：归属记录缺失时不能静默跳过。
-          # 当前值已等于快照（已还原/从未写入）则无需处理；
-          # 否则无法确认归属，保留恢复依据供排查，绝不盲目写入。
+          # 无我方归属记录说明模块当前未持有该簇封顶（已被 release_cap 释放或已让位原厂），直接跳过，绝不死锁报错
           if [ -z "$_cmine" ]; then
-            if [ -z "$_ccur" ] || [ "$_ccur" != "$v" ]; then
-              warn_always "CPU 还原暂缓: $_pol_id 归属记录缺失，保留恢复记录"
-              _restore_pending=1
-            fi
             continue
           fi
+          IFS= read -r _ccur < "$n" 2>/dev/null || _ccur=''
+          _ccur=${_ccur%%$'\r'*}
           if [ -z "$_ccur" ]; then
             warn_always "CPU 还原暂缓: $_pol_id 当前值不可读，保留恢复记录"
+            printf '%s|%s\n' "$n" "$v" >> "$_bak_keep" 2>/dev/null
+            _restore_add_fail "CPU($_pol_id)"
             _restore_pending=1
             continue
           fi
@@ -1076,7 +1108,6 @@ restore_all() {
             continue
           fi
           # v2.3.0：还原必须写回模块首次写入前的原值，而不是硬件满血。
-          # 原值只能代表当时原厂/系统的限制；用 hwmax 会越过原厂温控上限。
           # 仅当快照无效时，才用可读的硬件满血兜底；快照高于 hwmax 时按 hwmax 截断。
           _target=$v
           _hwf="${_pol_dir}/cpuinfo_max_freq"
@@ -1091,6 +1122,8 @@ restore_all() {
                 _target=$_hwv
               else
                 warn_always "CPU 还原失败: $_pol_id 还原目标无效，保留恢复记录"
+                printf '%s|%s\n' "$n" "$v" >> "$_bak_keep" 2>/dev/null
+                _restore_add_fail "CPU($_pol_id)"
                 _restore_pending=1
                 continue
               fi
@@ -1101,8 +1134,14 @@ restore_all() {
               fi
               ;;
           esac
+          if [ "$_ccur" = "$_target" ]; then
+            mine_del "cpu.$_pol_id"
+            continue
+          fi
           if ! printf '%s\n' "$_target" > "$n" 2>/dev/null; then
             warn_always "CPU 还原写入失败: $_pol_id，保留恢复记录"
+            printf '%s|%s\n' "$n" "$v" >> "$_bak_keep" 2>/dev/null
+            _restore_add_fail "CPU($_pol_id)"
             _restore_pending=1
             continue
           fi
@@ -1110,6 +1149,8 @@ restore_all() {
           _cafter=${_cafter%%$'\r'*}
           if [ "$_cafter" != "$_target" ]; then
             warn_always "CPU 还原回读不符: $_pol_id 期望 $_target 实读 ${_cafter:-空}"
+            printf '%s|%s\n' "$n" "$v" >> "$_bak_keep" 2>/dev/null
+            _restore_add_fail "CPU($_pol_id)"
             _restore_pending=1
           else
             mine_del "cpu.$_pol_id"
@@ -1117,34 +1158,63 @@ restore_all() {
           ;;
         /proc/sys/vm/swappiness)
           if [ "$_zram_restored" != "1" ]; then
+            _swcur=''
+            [ -r "$n" ] && IFS= read -r _swcur < "$n" 2>/dev/null
+            _swcur=${_swcur%%$'\r'*}
+            if [ -n "$_swcur" ] && _w_norm_eq "$_swcur" "$v"; then
+              continue
+            fi
             if ! printf '%s\n' "$v" > "$n" 2>/dev/null; then
               warn_always "节点还原写入失败: $n，保留恢复记录"
+              printf '%s|%s\n' "$n" "$v" >> "$_bak_keep" 2>/dev/null
+              _restore_add_fail "swappiness"
               _restore_pending=1
             fi
           fi
           ;;
         *)
+          _w_is_writeonly "$n" && continue
+          if [ -r "$n" ]; then
+            IFS= read -r _gcur < "$n" 2>/dev/null || _gcur=''
+            _gcur=${_gcur%%$'\r'*}
+            if [ -n "$_gcur" ] && _w_norm_eq "$_gcur" "$v"; then
+              continue
+            fi
+          fi
+          if [ ! -w "$n" ]; then
+            warn_always "节点不可写跳过还原: $n"
+            continue
+          fi
           if ! printf '%s\n' "$v" > "$n" 2>/dev/null; then
             warn_always "节点还原写入失败: $n，保留恢复记录"
+            printf '%s|%s\n' "$n" "$v" >> "$_bak_keep" 2>/dev/null
+            _restore_add_fail "${n##*/}"
             _restore_pending=1
           fi
           ;;
       esac
     done < "$BAK"
-    [ "$_restore_pending" -eq 0 ] && rm -f "$BAK" 2>/dev/null
+    if [ -s "$_bak_keep" ]; then
+      mv -f "$_bak_keep" "$BAK" 2>/dev/null || rm -f "$_bak_keep" 2>/dev/null
+    else
+      rm -f "$_bak_keep" "$BAK" 2>/dev/null
+    fi
   fi
   # 仅清理已完成恢复的 CPU 记录；失败时保留快照与归属记录供后续重试。
   if [ "$_restore_pending" -eq 0 ]; then
     for _mf in "$RUNDIR"/mine.*; do
       [ -f "$_mf" ] || continue
-      case "${_mf##*/}" in mine.ppm_*) continue ;; esac
+      case "${_mf##*/}" in mine.ppm_*|mine.gpu_*) continue ;; esac
       rm -f "$_mf" 2>/dev/null
     done
   fi
   rm -f "$RUNDIR/bypass.state" "$RUNDIR/nodes.state" 2>/dev/null
-  restore_settings || _restore_pending=1
+  if ! restore_settings; then
+    _restore_add_fail "系统设置"
+    _restore_pending=1
+  fi
   if [ "$_restore_pending" -ne 0 ]; then
-    warn_always "恢复未完成：仍有节点无法确认归属或写入回读失败；已保留可重试记录"
+    warn_always "恢复未完成(${_RESTORE_FAIL_SUMMARY:-未知项})：仍有节点写入或回读失败；已保留可重试记录"
     return 1
   fi
   log info "全部可确认归属的内核节点与系统设置已还原"
@@ -1623,4 +1693,73 @@ in_night_window() {
   else
     [ "$now" -ge "$s" ] && [ "$now" -lt "$e" ]
   fi
+}
+
+# ---- 多机型识别与持久化（安装时写入 $RUNDIR/device.info，供 ctl.sh telemetry 与 App 同步显示）----
+DEVICE_INFO=$RUNDIR/device.info
+
+_trim_sp() {
+  printf '%s' "$1" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+detect_device_name() {
+  _dn=''
+  for _dp in     ro.product.marketname     ro.product.odm.marketname     ro.product.vendor.marketname     ro.product.system.marketname     ro.vendor.oplus.market.name     ro.vivo.market.name; do
+    _dn=$(_trim_sp "$(getprop "$_dp" 2>/dev/null)")
+    [ -n "$_dn" ] && break
+  done
+  if [ -z "$_dn" ]; then
+    _dm=$(_trim_sp "$(getprop ro.product.model 2>/dev/null)")
+    _db=$(_trim_sp "$(getprop ro.product.brand 2>/dev/null)")
+    if [ -n "$_dm" ] && [ -n "$_db" ]; then
+      _dm_lo=$(printf '%s' "$_dm" | tr 'A-Z' 'a-z')
+      _db_lo=$(printf '%s' "$_db" | tr 'A-Z' 'a-z')
+      case "$_dm_lo" in
+        "${_db_lo}"*) _dn=$_dm ;;
+        *) _dn="$_db $_dm" ;;
+      esac
+    elif [ -n "$_dm" ]; then
+      _dn=$_dm
+    else
+      _dn=$(_trim_sp "$(getprop ro.product.device 2>/dev/null)")
+    fi
+  fi
+  [ -z "$_dn" ] && _dn='Unknown Device'
+  printf '%s' "$_dn"
+}
+
+save_device_info() {
+  mkdir -p "$RUNDIR" 2>/dev/null || return 1
+  _sd_name=$(detect_device_name)
+  _sd_code=$(_trim_sp "$(getprop ro.product.device 2>/dev/null)")
+  [ -z "$_sd_code" ] && _sd_code=$(_trim_sp "$(getprop ro.product.vendor.device 2>/dev/null)")
+  _sd_model=$(_trim_sp "$(getprop ro.product.model 2>/dev/null)")
+  _sd_plat=$(_trim_sp "$(getprop ro.board.platform 2>/dev/null)")
+  _sd_tmp="$DEVICE_INFO.tmp.$$"
+  {
+    printf 'DEVICE_NAME=%s\n' "$_sd_name"
+    printf 'DEVICE_CODENAME=%s\n' "$_sd_code"
+    printf 'DEVICE_MODEL=%s\n' "$_sd_model"
+    printf 'DEVICE_PLATFORM=%s\n' "$_sd_plat"
+  } > "$_sd_tmp" 2>/dev/null || { rm -f "$_sd_tmp" 2>/dev/null; return 1; }
+  mv -f "$_sd_tmp" "$DEVICE_INFO" 2>/dev/null || { rm -f "$_sd_tmp" 2>/dev/null; return 1; }
+  chmod 0644 "$DEVICE_INFO" 2>/dev/null
+  return 0
+}
+
+read_device_field() {
+  _rf_key=$1
+  _rf_val=''
+  if [ -r "$DEVICE_INFO" ]; then
+    _rf_val=$(awk -F'=' -v k="$_rf_key" '$1==k {print substr($0, length(k)+2); exit}' "$DEVICE_INFO" 2>/dev/null | tr -d '\r\n')
+  fi
+  if [ -z "$_rf_val" ]; then
+    case "$_rf_key" in
+      DEVICE_NAME) _rf_val=$(detect_device_name) ;;
+      DEVICE_CODENAME) _rf_val=$(_trim_sp "$(getprop ro.product.device 2>/dev/null)") ;;
+      DEVICE_MODEL) _rf_val=$(_trim_sp "$(getprop ro.product.model 2>/dev/null)") ;;
+      DEVICE_PLATFORM) _rf_val=$(_trim_sp "$(getprop ro.board.platform 2>/dev/null)") ;;
+    esac
+  fi
+  printf '%s' "$_rf_val"
 }
