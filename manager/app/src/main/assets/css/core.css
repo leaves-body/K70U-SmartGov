@@ -562,111 +562,100 @@
   }
   .savebar.on{display:flex;animation:none}
 
-  /* 紧凑悬浮液态玻璃胶囊底栏（298×55px · 深色无白边 · Chromium WebView 零闪烁硬件折射） */
+  /* 紧凑悬浮液态玻璃胶囊底栏（298×55px · 深色无白边 · 1.22x 无色水滴透镜 · 零文字闪烁） */
   .dock-wrap{
     position:fixed;left:0;right:0;bottom:calc(16px + var(--sab, env(safe-area-inset-bottom, 0px)));z-index:80;
     display:flex;justify-content:center;padding:0 28px;pointer-events:none;
     transform:translate3d(0,0,0);-webkit-transform:translate3d(0,0,0);
   }
   .dock{
-    pointer-events:auto;display:flex;align-items:center;gap:0;width:100%;max-width:298px;height:55px;
-    background:linear-gradient(180deg, rgba(255,255,255,.28) 0%, rgba(255,255,255,.12) 52%, rgba(240,246,255,.20) 100%);
-    -webkit-backdrop-filter:blur(8px) saturate(175%);
-    backdrop-filter:blur(8px) saturate(175%);
-    backdrop-filter:url(#lg-dock-refract) saturate(155%) contrast(1.04) brightness(1.04);
+    pointer-events:auto;position:relative;overflow:visible;
+    display:flex;align-items:center;gap:0;width:100%;max-width:298px;height:55px;
+    background:linear-gradient(180deg, rgba(255,255,255,.26) 0%, rgba(255,255,255,.11) 52%, rgba(245,247,252,.18) 100%);
+    -webkit-backdrop-filter:blur(8px) saturate(170%);
+    backdrop-filter:blur(8px) saturate(170%);
+    backdrop-filter:url(#lg-dock-refract) saturate(148%) contrast(1.04) brightness(1.03);
     border:1px solid rgba(255,255,255,.68);
     border-radius:28px;padding:4px;
     box-shadow:0 12px 30px rgba(15,23,42,.13), 0 2px 8px rgba(15,23,42,.06), inset 0 1.2px 1px rgba(255,255,255,.88), inset 0 -1px 1.5px rgba(15,23,42,.05);
-    touch-action:none;user-select:none;
+    touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
   }
   :root[data-theme="dark"] .dock{
-    background:linear-gradient(180deg, rgba(255,255,255,.055) 0%, rgba(20,24,34,.18) 48%, rgba(10,13,20,.30) 100%);
+    background:linear-gradient(180deg, rgba(255,255,255,.045) 0%, rgba(18,22,30,.16) 50%, rgba(8,10,16,.28) 100%);
     border:1px solid rgba(255,255,255,.05);
-    box-shadow:0 16px 38px rgba(0,0,0,.62), 0 4px 12px rgba(0,0,0,.36), inset 0 1px 0.5px rgba(255,255,255,.09), inset 0 -1px 2px rgba(0,0,0,.34);
+    box-shadow:0 16px 38px rgba(0,0,0,.62), 0 4px 12px rgba(0,0,0,.36), inset 0 1px 0.5px rgba(255,255,255,.08), inset 0 -1px 2px rgba(0,0,0,.36);
   }
   @media (prefers-color-scheme: dark){
     :root:not([data-theme="light"]) .dock{
-      background:linear-gradient(180deg, rgba(255,255,255,.055) 0%, rgba(20,24,34,.18) 48%, rgba(10,13,20,.30) 100%);
+      background:linear-gradient(180deg, rgba(255,255,255,.045) 0%, rgba(18,22,30,.16) 50%, rgba(8,10,16,.28) 100%);
       border:1px solid rgba(255,255,255,.05);
-      box-shadow:0 16px 38px rgba(0,0,0,.62), 0 4px 12px rgba(0,0,0,.36), inset 0 1px 0.5px rgba(255,255,255,.09), inset 0 -1px 2px rgba(0,0,0,.34);
+      box-shadow:0 16px 38px rgba(0,0,0,.62), 0 4px 12px rgba(0,0,0,.36), inset 0 1px 0.5px rgba(255,255,255,.08), inset 0 -1px 2px rgba(0,0,0,.36);
     }
   }
   :root[data-motion="off"] .dock{
-    backdrop-filter:blur(18px) saturate(165%);
-    -webkit-backdrop-filter:blur(18px) saturate(165%);
+    backdrop-filter:blur(16px) saturate(155%);
+    -webkit-backdrop-filter:blur(16px) saturate(155%);
   }
   .dock-lens{
-    top:4px;bottom:4px;left:4px;width:calc((100% - 8px) / 4);border-radius:24px;
+    position:absolute;top:4px;bottom:4px;left:4px;width:calc((100% - 8px) / 4);
+    border-radius:999px;background:transparent !important;box-shadow:none !important;
+    pointer-events:none;z-index:1;transform-origin:center center;
+    will-change:transform;backface-visibility:hidden;-webkit-backface-visibility:hidden;
+    transition:none !important;
+  }
+  .dock-lens .lens-rest{
+    position:absolute;inset:0;border-radius:inherit;will-change:opacity;
     background:rgba(15,23,42,.075);
-    border:1px solid transparent;
     box-shadow:inset 0 1px 1px rgba(255,255,255,.72), 0 1px 4px rgba(15,23,42,.05);
-    will-change:transform,background,box-shadow;
-    transition:transform .42s cubic-bezier(.22,1.32,.36,1), background .18s ease, box-shadow .18s ease, border-color .18s ease;
   }
-  :root[data-theme="dark"] .dock-lens{
+  :root[data-theme="dark"] .dock-lens .lens-rest{
     background:rgba(0,0,0,.38);
-    box-shadow:inset 0 1px 0.8px rgba(255,255,255,.09), inset 0 -1px 1.5px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.18);
+    box-shadow:inset 0 1px 0.8px rgba(255,255,255,.08), inset 0 -1px 1.5px rgba(0,0,0,.22);
   }
   @media (prefers-color-scheme: dark){
-    :root:not([data-theme="light"]) .dock-lens{
+    :root:not([data-theme="light"]) .dock-lens .lens-rest{
       background:rgba(0,0,0,.38);
-      box-shadow:inset 0 1px 0.8px rgba(255,255,255,.09), inset 0 -1px 1.5px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.18);
+      box-shadow:inset 0 1px 0.8px rgba(255,255,255,.08), inset 0 -1px 1.5px rgba(0,0,0,.22);
     }
   }
-  /* 按住 / 拖动时的液态水滴透镜态（浮在图标上方折射放大 + 菲涅尔高光边） */
-  .dock-lens.is-dragging{
-    z-index:3;
-    border-radius:999px;
-    background:radial-gradient(125% 105% at 50% 0%, rgba(255,255,255,.56) 0%, rgba(255,255,255,.10) 56%, rgba(255,255,255,.32) 100%);
-    -webkit-backdrop-filter:blur(1.2px) saturate(195%) brightness(1.08);
-    backdrop-filter:blur(1.2px) saturate(195%) brightness(1.08);
-    backdrop-filter:url(#lg-droplet-refract) saturate(195%) brightness(1.10);
-    border:1px solid rgba(255,255,255,.82);
-    box-shadow:
-      inset 0 2px 4px rgba(255,255,255,.92),
-      inset 0 -3px 6px rgba(255,255,255,.38),
-      0 8px 22px rgba(15,23,42,.18),
-      0 2px 6px rgba(15,23,42,.08);
-    transition:background .14s ease, box-shadow .14s ease, border-color .14s ease;
+  /* 无色透明晶莹水滴（无蓝底、常驻 GPU 层仅渐变 opacity，彻底消除长按闪烁） */
+  .dock-lens .lens-drop{
+    position:absolute;inset:0;border-radius:inherit;opacity:0;will-change:opacity;
+    background:linear-gradient(165deg, rgba(255,255,255,.32) 0%, rgba(255,255,255,.06) 48%, rgba(15,23,42,.03) 100%);
+    border:1px solid rgba(255,255,255,.88);
+    box-shadow:inset 0 1.5px 2px rgba(255,255,255,.85), inset 0 -1px 2px rgba(15,23,42,.06), 0 8px 20px rgba(15,23,42,.14);
   }
-  :root[data-theme="dark"] .dock-lens.is-dragging{
-    background:radial-gradient(125% 105% at 50% 0%, rgba(255,255,255,.22) 0%, rgba(255,255,255,.03) 58%, rgba(110,180,255,.16) 100%);
+  :root[data-theme="dark"] .dock-lens .lens-drop{
+    background:linear-gradient(165deg, rgba(255,255,255,.11) 0%, rgba(255,255,255,.02) 48%, rgba(0,0,0,.10) 100%);
     border:1px solid rgba(255,255,255,.26);
-    box-shadow:
-      inset 0 1.5px 3px rgba(255,255,255,.36),
-      inset 0 -2px 5px rgba(96,170,255,.20),
-      0 10px 26px rgba(0,0,0,.52);
+    box-shadow:inset 0 1px 2px rgba(255,255,255,.24), inset 0 -1px 2px rgba(0,0,0,.28), 0 10px 24px rgba(0,0,0,.46);
   }
   @media (prefers-color-scheme: dark){
-    :root:not([data-theme="light"]) .dock-lens.is-dragging{
-      background:radial-gradient(125% 105% at 50% 0%, rgba(255,255,255,.22) 0%, rgba(255,255,255,.03) 58%, rgba(110,180,255,.16) 100%);
+    :root:not([data-theme="light"]) .dock-lens .lens-drop{
+      background:linear-gradient(165deg, rgba(255,255,255,.11) 0%, rgba(255,255,255,.02) 48%, rgba(0,0,0,.10) 100%);
       border:1px solid rgba(255,255,255,.26);
-      box-shadow:
-        inset 0 1.5px 3px rgba(255,255,255,.36),
-        inset 0 -2px 5px rgba(96,170,255,.20),
-        0 10px 26px rgba(0,0,0,.52);
+      box-shadow:inset 0 1px 2px rgba(255,255,255,.24), inset 0 -1px 2px rgba(0,0,0,.28), 0 10px 24px rgba(0,0,0,.46);
     }
   }
-  :root[data-motion="off"] .dock-lens.is-dragging{
-    backdrop-filter:none;
-    -webkit-backdrop-filter:none;
-    transition:none;
-  }
-  .tab{
-    flex:1;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  /* 关键修复：常驻独立 GPU 合成层 + 去掉 :active 缩放打架，彻底消除 WebView 文字闪一下 */
+  .dock .tab{
+    position:relative;z-index:2;flex:1;height:100%;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
     padding:0;border-radius:24px;border:none;background:transparent;
     color:rgba(15,23,42,.82);font:inherit;font-size:10px;font-weight:700;cursor:pointer;
-    transition:color .14s ease,transform .18s cubic-bezier(.22,1.35,.36,1);
+    transform:translate3d(0,0,0) scale(1);-webkit-transform:translate3d(0,0,0) scale(1);
+    will-change:transform;backface-visibility:hidden;-webkit-backface-visibility:hidden;
+    transition:transform .16s cubic-bezier(.22,1.25,.36,1), color .12s ease;
+    user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
   }
-  :root[data-theme="dark"] .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 4px rgba(0,0,0,.38)}
-  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 4px rgba(0,0,0,.38)}}
-  .tab svg{width:19px;height:19px;display:block;transition:transform .18s cubic-bezier(.22,1.35,.36,1)}
-  .tab.on, .tab.is-under-lens{background:transparent;color:#1d74f5}
-  :root[data-theme="dark"] .tab.on, :root[data-theme="dark"] .tab.is-under-lens{color:#4da6ff}
-  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .tab.on, :root:not([data-theme="light"]) .tab.is-under-lens{color:#4da6ff}}
-  .tab.is-under-lens{transform:scale(1.14)}
-  .tab:active{transform:scale(.94)}
-  .dock.is-dragging .tab:active{transform:none}
+  :root[data-theme="dark"] .dock .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 3px rgba(0,0,0,.34)}
+  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .dock .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 3px rgba(0,0,0,.34)}}
+  .dock .tab svg{width:19px;height:19px;display:block;pointer-events:none}
+  .dock .tab.on,.dock .tab.under-lens{background:transparent;color:#1d74f5}
+  :root[data-theme="dark"] .dock .tab.on,:root[data-theme="dark"] .dock .tab.under-lens{color:#4da6ff}
+  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .dock .tab.on,:root:not([data-theme="light"]) .dock .tab.under-lens{color:#4da6ff}}
+  .dock .tab.under-lens{transform:translate3d(0,0,0) scale(1.08);-webkit-transform:translate3d(0,0,0) scale(1.08)}
+  .dock .tab:active{transform:translate3d(0,0,0) scale(1)}
   .diag-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .diag-box{background:var(--card2);border-radius:18px;padding:13px 14px}
   .diag-box .k{font-size:11.5px;color:var(--sub);font-weight:650}

@@ -288,7 +288,7 @@
     if (hdr) cascadeEls.push(hdr);
     if (home) {
       Array.prototype.forEach.call(home.children, function(el) {
-        if (el.id === 'verCompatBar' || el.id === 'heroTile' || el.id === 'heroStage') return;
+        if (el.id === 'verCompatBar' || el.id === 'heroTile' || el.id === 'heroStage' || (el.id === 'conflictBanner' && el.style.display === 'none')) return;
         cascadeEls.push(el);
       });
     }

@@ -274,10 +274,19 @@ html[data-theme="dark"].has-custom-bg #sgSplashBg { background: rgba(11, 14, 20,
 #sgSplashTitle.out { animation: sgTitleOut 0.22s ease forwards; }
 @keyframes sgTitleOut { 0% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(8px); } }
 @keyframes sgTitleIn { to { opacity: 1; transform: translateY(0); } }
-.sg-home-pre { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.985); }
-.sg-home-hero-pre { opacity: 0; transform: scale(0.988); }
-.sg-home-in { transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1), transform 0.42s cubic-bezier(0.22, 1.08, 0.36, 1); }
-.sg-home-hero-in { transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1), transform 0.34s cubic-bezier(0.22, 1, 0.36, 1); }
+#pg-home > .tri-tiles,
+#pg-home > .card,
+#pg-home > .quick-links,
+#heroStage {
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+#pg-home > .tri-tiles { will-change: transform, opacity; }
+.sg-home-pre { opacity: 0; transform: translate3d(0, 12px, 0); }
+.sg-home-hero-pre { opacity: 0; transform: translate3d(0, 6px, 0); }
+.sg-home-in { opacity: 1; transform: translate3d(0, 0, 0); transition: opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1, 0.36, 1); }
+.sg-home-hero-in { opacity: 1; transform: translate3d(0, 0, 0); transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1), transform 0.34s cubic-bezier(0.22, 1, 0.36, 1); }
 .hero-s-logo.sg-landed { animation: sgLandPulse 0.34s cubic-bezier(0.22, 1.25, 0.36, 1); }
 @keyframes sgLandPulse { 0% { transform: scale(1); } 40% { transform: scale(1.07); } 100% { transform: scale(1); } }
 

@@ -963,35 +963,16 @@
 <svg width="0" height="0" style="position:fixed;width:0;height:0;pointer-events:none" aria-hidden="true">
   <defs>
     <filter id="lg-dock-refract" x="0" y="0" width="298" height="55" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceGraphic" stdDeviation="2.0" result="softBg" />
+      <feGaussianBlur in="SourceGraphic" stdDeviation="2.4" result="softBg" />
       <feImage id="lgDockMapImg" x="0" y="0" width="298" height="55" preserveAspectRatio="none" result="dispMap" />
-      <feDisplacementMap in="softBg" in2="dispMap" scale="44" xChannelSelector="R" yChannelSelector="G" result="rRaw" />
-      <feColorMatrix in="rRaw" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="rChan" />
-      <feDisplacementMap in="softBg" in2="dispMap" scale="40" xChannelSelector="R" yChannelSelector="G" result="gRaw" />
-      <feColorMatrix in="gRaw" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="gChan" />
-      <feDisplacementMap in="softBg" in2="dispMap" scale="36" xChannelSelector="R" yChannelSelector="G" result="bRaw" />
-      <feColorMatrix in="bRaw" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="bChan" />
-      <feBlend in="rChan" in2="gChan" mode="screen" result="rg" />
-      <feBlend in="rg" in2="bChan" mode="screen" />
-    </filter>
-    <filter id="lg-droplet-refract" x="0" y="0" width="84" height="54" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceGraphic" stdDeviation="0.65" result="softDrop" />
-      <feImage id="lgDropletMapImg" x="0" y="0" width="84" height="54" preserveAspectRatio="none" result="dropMap" />
-      <feDisplacementMap in="softDrop" in2="dropMap" scale="26" xChannelSelector="R" yChannelSelector="G" result="dR" />
-      <feColorMatrix in="dR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="dRc" />
-      <feDisplacementMap in="softDrop" in2="dropMap" scale="22" xChannelSelector="R" yChannelSelector="G" result="dG" />
-      <feColorMatrix in="dG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="dGc" />
-      <feDisplacementMap in="softDrop" in2="dropMap" scale="18" xChannelSelector="R" yChannelSelector="G" result="dB" />
-      <feColorMatrix in="dB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="dBc" />
-      <feBlend in="dRc" in2="dGc" mode="screen" result="dRG" />
-      <feBlend in="dRG" in2="dBc" mode="screen" />
+      <feDisplacementMap in="softBg" in2="dispMap" scale="22" xChannelSelector="R" yChannelSelector="G" />
     </filter>
   </defs>
 </svg>
 <!-- 悬浮胶囊底栏：主页 / 调试 / 日志 / 设置 -->
 <div class="dock-wrap">
   <nav class="dock" id="mainDock">
-    <div class="dock-lens" id="dockLens"></div>
+    <div class="dock-lens" id="dockLens"><div class="lens-rest" id="dockLensRest"></div><div class="lens-drop" id="dockLensDrop"></div></div>
     <button class="tab on" data-pg="home">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M10.5 20v-5.5h3V20h4.2v-8h2.1a.7.7 0 0 0 .5-1.2L12.5 3.7a.7.7 0 0 0-1 0L3.7 10.8a.7.7 0 0 0 .5 1.2h2.1v8z"/></svg>
       主页
