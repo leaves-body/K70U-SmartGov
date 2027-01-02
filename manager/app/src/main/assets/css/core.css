@@ -598,7 +598,10 @@
   .dock-lens{
     top:4px;bottom:4px;left:4px;width:calc((100% - 8px) / 4);border-radius:24px;
     background:rgba(15,23,42,.075);
+    border:1px solid transparent;
     box-shadow:inset 0 1px 1px rgba(255,255,255,.72), 0 1px 4px rgba(15,23,42,.05);
+    will-change:transform,background,box-shadow;
+    transition:transform .42s cubic-bezier(.22,1.32,.36,1), background .18s ease, box-shadow .18s ease, border-color .18s ease;
   }
   :root[data-theme="dark"] .dock-lens{
     background:rgba(0,0,0,.38);
@@ -610,19 +613,60 @@
       box-shadow:inset 0 1px 0.8px rgba(255,255,255,.09), inset 0 -1px 1.5px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.18);
     }
   }
+  /* 按住 / 拖动时的液态水滴透镜态（浮在图标上方折射放大 + 菲涅尔高光边） */
+  .dock-lens.is-dragging{
+    z-index:3;
+    border-radius:999px;
+    background:radial-gradient(125% 105% at 50% 0%, rgba(255,255,255,.56) 0%, rgba(255,255,255,.10) 56%, rgba(255,255,255,.32) 100%);
+    -webkit-backdrop-filter:blur(1.2px) saturate(195%) brightness(1.08);
+    backdrop-filter:blur(1.2px) saturate(195%) brightness(1.08);
+    backdrop-filter:url(#lg-droplet-refract) saturate(195%) brightness(1.10);
+    border:1px solid rgba(255,255,255,.82);
+    box-shadow:
+      inset 0 2px 4px rgba(255,255,255,.92),
+      inset 0 -3px 6px rgba(255,255,255,.38),
+      0 8px 22px rgba(15,23,42,.18),
+      0 2px 6px rgba(15,23,42,.08);
+    transition:background .14s ease, box-shadow .14s ease, border-color .14s ease;
+  }
+  :root[data-theme="dark"] .dock-lens.is-dragging{
+    background:radial-gradient(125% 105% at 50% 0%, rgba(255,255,255,.22) 0%, rgba(255,255,255,.03) 58%, rgba(110,180,255,.16) 100%);
+    border:1px solid rgba(255,255,255,.26);
+    box-shadow:
+      inset 0 1.5px 3px rgba(255,255,255,.36),
+      inset 0 -2px 5px rgba(96,170,255,.20),
+      0 10px 26px rgba(0,0,0,.52);
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]) .dock-lens.is-dragging{
+      background:radial-gradient(125% 105% at 50% 0%, rgba(255,255,255,.22) 0%, rgba(255,255,255,.03) 58%, rgba(110,180,255,.16) 100%);
+      border:1px solid rgba(255,255,255,.26);
+      box-shadow:
+        inset 0 1.5px 3px rgba(255,255,255,.36),
+        inset 0 -2px 5px rgba(96,170,255,.20),
+        0 10px 26px rgba(0,0,0,.52);
+    }
+  }
+  :root[data-motion="off"] .dock-lens.is-dragging{
+    backdrop-filter:none;
+    -webkit-backdrop-filter:none;
+    transition:none;
+  }
   .tab{
     flex:1;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
     padding:0;border-radius:24px;border:none;background:transparent;
     color:rgba(15,23,42,.82);font:inherit;font-size:10px;font-weight:700;cursor:pointer;
-    transition:color .16s ease,transform .12s ease;
+    transition:color .14s ease,transform .18s cubic-bezier(.22,1.35,.36,1);
   }
   :root[data-theme="dark"] .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 4px rgba(0,0,0,.38)}
   @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 4px rgba(0,0,0,.38)}}
-  .tab svg{width:19px;height:19px;display:block}
-  .tab.on{background:transparent;color:#1d74f5}
-  :root[data-theme="dark"] .tab.on{color:#4da6ff}
-  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .tab.on{color:#4da6ff}}
+  .tab svg{width:19px;height:19px;display:block;transition:transform .18s cubic-bezier(.22,1.35,.36,1)}
+  .tab.on, .tab.is-under-lens{background:transparent;color:#1d74f5}
+  :root[data-theme="dark"] .tab.on, :root[data-theme="dark"] .tab.is-under-lens{color:#4da6ff}
+  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .tab.on, :root:not([data-theme="light"]) .tab.is-under-lens{color:#4da6ff}}
+  .tab.is-under-lens{transform:scale(1.14)}
   .tab:active{transform:scale(.94)}
+  .dock.is-dragging .tab:active{transform:none}
   .diag-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .diag-box{background:var(--card2);border-radius:18px;padding:13px 14px}
   .diag-box .k{font-size:11.5px;color:var(--sub);font-weight:650}

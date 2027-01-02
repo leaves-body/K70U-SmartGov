@@ -974,6 +974,18 @@
       <feBlend in="rChan" in2="gChan" mode="screen" result="rg" />
       <feBlend in="rg" in2="bChan" mode="screen" />
     </filter>
+    <filter id="lg-droplet-refract" x="0" y="0" width="84" height="54" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="0.65" result="softDrop" />
+      <feImage id="lgDropletMapImg" x="0" y="0" width="84" height="54" preserveAspectRatio="none" result="dropMap" />
+      <feDisplacementMap in="softDrop" in2="dropMap" scale="26" xChannelSelector="R" yChannelSelector="G" result="dR" />
+      <feColorMatrix in="dR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="dRc" />
+      <feDisplacementMap in="softDrop" in2="dropMap" scale="22" xChannelSelector="R" yChannelSelector="G" result="dG" />
+      <feColorMatrix in="dG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="dGc" />
+      <feDisplacementMap in="softDrop" in2="dropMap" scale="18" xChannelSelector="R" yChannelSelector="G" result="dB" />
+      <feColorMatrix in="dB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="dBc" />
+      <feBlend in="dRc" in2="dGc" mode="screen" result="dRG" />
+      <feBlend in="dRG" in2="dBc" mode="screen" />
+    </filter>
   </defs>
 </svg>
 <!-- 悬浮胶囊底栏：主页 / 调试 / 日志 / 设置 -->

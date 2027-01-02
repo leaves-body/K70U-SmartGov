@@ -901,27 +901,23 @@ window.watchLastApply = watchLastApply;
 
 
 
-/* Chromium WebView 液态玻璃 SDF 位移贴图生成（仅尺寸变化时跑一次，零闪烁、零逐帧开销）+ 拖动切页 */
+/* Chromium WebView 液态玻璃 SDF 位移贴图生成（仅尺寸变化时跑一次，零闪烁、零逐帧开销）+ 液态水滴透镜拖动切页 */
 (function initWebLiquidGlassDock() {
   var dock = document.getElementById('mainDock');
   var lens = document.getElementById('dockLens');
   var flt = document.getElementById('lg-dock-refract');
   var fe = document.getElementById('lgDockMapImg');
+  var dropFlt = document.getElementById('lg-droplet-refract');
+  var dropFe = document.getElementById('lgDropletMapImg');
   if (!dock) return;
 
-  function buildDockMap() {
-    if (!flt || !fe) return;
-    var r = dock.getBoundingClientRect();
-    var w = Math.round(r.width) || 298;
-    var h = Math.round(r.height) || 55;
-    if (w < 40 || h < 20) return;
+  function makePillDisplacementMap(w, h, bezel, convexCenter) {
     var radius = Math.round(h / 2);
-    var bezel = 22;
     var c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     var ctx = c.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) return '';
     var img = ctx.createImageData(w, h);
     var d = img.data;
     var hx = w / 2, hy = h / 2;
@@ -951,27 +947,52 @@ window.watchLastApply = watchLastApply;
           var dist = -sdf;
           if (dist < bezel) {
             var t = dist / bezel;
-            var mag = Math.pow(1 - t, 1.85) * 0.95 + 0.05;
+            var mag = Math.pow(1 - t, 1.8) * 0.94 + convexCenter;
             dx = -nx * mag;
             dy = -ny * mag;
           } else {
-            dx = -(px / hx) * 0.05;
-            dy = -(py / hy) * 0.05;
+            dx = -(px / hx) * convexCenter;
+            dy = -(py / hy) * convexCenter;
           }
         }
-        var idx = (y * w + x) * 4;
-        d[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
-        d[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
-        d[idx + 2] = 128;
-        d[idx + 3] = 255;
+        var p = (y * w + x) * 4;
+        d[p] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
+        d[p + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
+        d[p + 2] = 128;
+        d[p + 3] = 255;
       }
     }
     ctx.putImageData(img, 0, 0);
-    flt.setAttribute('width', String(w));
-    flt.setAttribute('height', String(h));
-    fe.setAttribute('width', String(w));
-    fe.setAttribute('height', String(h));
-    fe.setAttribute('href', c.toDataURL('image/png'));
+    return c.toDataURL('image/png');
+  }
+
+  function buildDockMap() {
+    var r = dock.getBoundingClientRect();
+    var w = Math.round(r.width) || 298;
+    var h = Math.round(r.height) || 55;
+    if (w < 40 || h < 20) return;
+    if (flt && fe) {
+      var dockUrl = makePillDisplacementMap(w, h, 22, 0.05);
+      if (dockUrl) {
+        flt.setAttribute('width', String(w));
+        flt.setAttribute('height', String(h));
+        fe.setAttribute('width', String(w));
+        fe.setAttribute('height', String(h));
+        fe.setAttribute('href', dockUrl);
+      }
+    }
+    if (dropFlt && dropFe) {
+      var dw = Math.max(48, Math.round((w - 8) / 4));
+      var dh = Math.max(36, h - 8);
+      var dropUrl = makePillDisplacementMap(dw, dh, Math.min(18, Math.round(dh * 0.42)), 0.16);
+      if (dropUrl) {
+        dropFlt.setAttribute('width', String(dw));
+        dropFlt.setAttribute('height', String(dh));
+        dropFe.setAttribute('width', String(dw));
+        dropFe.setAttribute('height', String(dh));
+        dropFe.setAttribute('href', dropUrl);
+      }
+    }
   }
 
   requestAnimationFrame(buildDockMap);
@@ -981,61 +1002,141 @@ window.watchLastApply = watchLastApply;
     resizeTimer = setTimeout(buildDockMap, 120);
   });
 
-  // 按住底栏气泡左右拖动切页
+  // 按住或拖动底栏：水滴透镜鼓起 + 果冻惯性拉伸 + 滑过图标局部放大 + 弹簧吸附切页
   if (!lens) return;
   var tabKeys = ['home', 'debug', 'logs', 'settings'];
-  var dragging = false, startX = 0, moved = false, lastHover = -1, suppressClick = false;
-  dock.addEventListener('click', function (e) {
-    if (suppressClick) { suppressClick = false; e.stopPropagation(); e.preventDefault(); }
-  }, true);
+  var tabs = Array.prototype.slice.call(dock.querySelectorAll('.tab'));
+  var dragging = false;
+  var dropletActive = false;
+  var pointerId = null;
+  var startX = 0;
+  var lastRel = 0;
+  var lastT = 0;
+  var velocity = 0;
+  var lastHover = -1;
+  var holdTimer = 0;
+
+  function setUnderLens(idx) {
+    tabs.forEach(function (el, i) {
+      el.classList.toggle('is-under-lens', i === idx);
+    });
+  }
+
+  function clearUnderLens() {
+    tabs.forEach(function (el) {
+      el.classList.remove('is-under-lens');
+    });
+  }
+
+  function enterDroplet(clientX) {
+    if (dropletActive) return;
+    dropletActive = true;
+    if (pointerId !== null) {
+      try { dock.setPointerCapture(pointerId); } catch (_) {}
+    }
+    dock.classList.add('is-dragging');
+    lens.classList.add('is-dragging');
+    var r = dock.getBoundingClientRect();
+    var innerW = Math.max(1, r.width - 8);
+    var tabW = innerW / 4;
+    var rel = Math.max(0, Math.min(innerW - tabW, clientX - r.left - 4 - tabW / 2));
+    var pct = (rel / tabW) * 100;
+    lastRel = rel;
+    lastT = performance.now();
+    velocity = 0;
+    lens.style.transition = 'none';
+    lens.style.transform = 'translateX(' + pct.toFixed(2) + '%) scale(1.13, 1.20)';
+    var hoverIdx = Math.max(0, Math.min(3, Math.floor(((clientX - r.left - 4) / innerW) * 4)));
+    lastHover = hoverIdx;
+    setUnderLens(hoverIdx);
+    haptic('light');
+  }
+
   dock.addEventListener('pointerdown', function (e) {
+    if (e.button !== undefined && e.button !== 0) return;
     dragging = true;
-    moved = false;
+    dropletActive = false;
+    pointerId = e.pointerId;
     startX = e.clientX;
     lastHover = _TAB_IDX[curTab] || 0;
+    clearTimeout(holdTimer);
+    var downX = e.clientX;
+    holdTimer = setTimeout(function () {
+      if (dragging && !dropletActive) {
+        enterDroplet(downX);
+      }
+    }, 125);
   });
+
   dock.addEventListener('pointermove', function (e) {
-    if (!dragging) return;
-    if (Math.abs(e.clientX - startX) > 8) moved = true;
-    if (!moved) return;
+    if (!dragging || (pointerId !== null && e.pointerId !== pointerId)) return;
+    if (!dropletActive) {
+      if (Math.abs(e.clientX - startX) > 6) {
+        clearTimeout(holdTimer);
+        enterDroplet(e.clientX);
+      } else {
+        return;
+      }
+    }
     var r = dock.getBoundingClientRect();
-    var innerW = r.width - 8;
+    var innerW = Math.max(1, r.width - 8);
     var tabW = innerW / 4;
-    if (tabW <= 0) return;
     var rel = Math.max(0, Math.min(innerW - tabW, e.clientX - r.left - 4 - tabW / 2));
     var pct = (rel / tabW) * 100;
+
+    var now = performance.now();
+    var dt = Math.max(1, now - lastT);
+    var instV = (rel - lastRel) / dt;
+    velocity = velocity * 0.58 + instV * 0.42;
+    lastRel = rel;
+    lastT = now;
+
+    // 速度映射为果冻横向拉长与纵向微收
+    var stretch = Math.min(0.24, Math.abs(velocity) * 0.16);
+    var sx = 1.13 + stretch;
+    var sy = Math.max(1.06, 1.20 - stretch * 0.42);
+
     lens.style.transition = 'none';
-    lens.style.transform = 'translateX(' + pct + '%) scale(1.05, 1.07)';
-    var hoverIdx = Math.max(0, Math.min(3, Math.round(rel / tabW)));
+    lens.style.transform = 'translateX(' + pct.toFixed(2) + '%) scale(' + sx.toFixed(3) + ', ' + sy.toFixed(3) + ')';
+
+    var hoverIdx = Math.max(0, Math.min(3, Math.floor(((e.clientX - r.left - 4) / innerW) * 4)));
     if (hoverIdx !== lastHover) {
       lastHover = hoverIdx;
+      setUnderLens(hoverIdx);
       haptic('light');
     }
   });
+
   function finishDrag(e, cancelled) {
+    clearTimeout(holdTimer);
     if (!dragging) return;
     dragging = false;
+    var wasDroplet = dropletActive;
+    dropletActive = false;
+    if (pointerId !== null) {
+      try { dock.releasePointerCapture(pointerId); } catch (_) {}
+      pointerId = null;
+    }
+    dock.classList.remove('is-dragging');
+    lens.classList.remove('is-dragging');
+    clearUnderLens();
     lens.style.transition = '';
-    if (!moved || cancelled) {
+
+    if (!wasDroplet || cancelled) {
       lens.style.transform = 'translateX(' + ((_TAB_IDX[curTab] || 0) * 100) + '%)';
       return;
     }
     var r = dock.getBoundingClientRect();
     var idx = Math.max(0, Math.min(3, Math.floor(((e.clientX - r.left - 4) / Math.max(1, r.width - 8)) * 4)));
     var targetPg = tabKeys[idx] || 'home';
-    suppressClick = true;
-    setTimeout(function () { suppressClick = false; }, 150);
     if (targetPg !== curTab) {
       haptic('light');
       switchTab(targetPg);
     } else {
       lens.style.transform = 'translateX(' + (idx * 100) + '%)';
     }
-    dock.classList.remove('bulge');
-    void dock.offsetWidth;
-    dock.classList.add('bulge');
-    setTimeout(function () { dock.classList.remove('bulge'); }, 220);
   }
+
   dock.addEventListener('pointerup', function (e) { finishDrag(e, false); });
   dock.addEventListener('pointercancel', function (e) { finishDrag(e, true); });
 })();
