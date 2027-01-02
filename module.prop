@@ -1,6 +1,6 @@
 id=hyperservo
 name=HyperServo
-version=v3.0.3
-versionCode=98
+version=v3.0.4
+versionCode=99
 author=酷安@神策ovo
 description=原厂温控优先，游戏温度渐进稳帧，Xiaomi / Redmi / POCO 通用：场景调度+百分比精确封顶+GPU限频+充电温控，省电流畅兼得，全参数可还原

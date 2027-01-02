@@ -30,10 +30,20 @@ enum CapResult {
     Failed,
 }
 
-fn pct_for_role(cfg: &Config, p: Profile, role: ClusterRole, pol_cnt: usize, ultra: bool) -> u8 {
+fn pct_for_role(
+    cfg: &Config,
+    p: Profile,
+    role: ClusterRole,
+    pol_cnt: usize,
+    eff_hw_khz: u64,
+    ultra: bool,
+) -> u8 {
+    // 2-cluster all-big-core (e.g. Snapdragon 8 Elite, eff >= 2.6GHz) uses mid ratios;
+    // 2-cluster traditional big.LITTLE (e.g. SM7435 / MT6886, A55/A510 ~2.0GHz) uses little ratios.
+    let two_cluster_all_big = pol_cnt == 2 && eff_hw_khz >= 2_600_000;
     let raw = match (p, role) {
         (Profile::GameSustain, ClusterRole::Eff) => {
-            if pol_cnt == 2 {
+            if two_cluster_all_big {
                 cfg.game_sustain_mid_pct
             } else {
                 cfg.game_sustain_little_pct
@@ -42,7 +52,7 @@ fn pct_for_role(cfg: &Config, p: Profile, role: ClusterRole, pol_cnt: usize, ult
         (Profile::GameSustain, ClusterRole::Big) => cfg.game_sustain_mid_pct,
         (Profile::GameSustain, ClusterRole::Prime) => cfg.game_sustain_big_pct,
         (Profile::Balanced, ClusterRole::Eff) => {
-            if pol_cnt == 2 {
+            if two_cluster_all_big {
                 cfg.bal_pct_mid
             } else {
                 cfg.bal_pct_little
@@ -54,7 +64,7 @@ fn pct_for_role(cfg: &Config, p: Profile, role: ClusterRole, pol_cnt: usize, ult
         (Profile::DeepSleep, ClusterRole::Big) => 1,
         (Profile::DeepSleep, ClusterRole::Prime) => 1,
         (Profile::Powersave, ClusterRole::Eff) => {
-            if pol_cnt == 2 {
+            if two_cluster_all_big {
                 if ultra { 40 } else { cfg.pow_pct_mid }
             } else if ultra {
                 60
@@ -967,9 +977,17 @@ fn apply_vendor_extras(ctx: &GuardContext, cfg: &Config, p: Profile) -> bool {
             let floor_val = avail[avail.len() / 2];
             if let Ok(rd) = fs::read_dir(&base_d) {
                 for entry in rd.flatten() {
+                    let mf = entry.path().join("min_freq");
                     let bf = entry.path().join("boost_freq");
-                    if bf.exists() {
-                        let s = bf.to_string_lossy().to_string();
+                    let target_node = if mf.exists() {
+                        Some(mf)
+                    } else if bf.exists() {
+                        Some(bf)
+                    } else {
+                        None
+                    };
+                    if let Some(np) = target_node {
+                        let s = np.to_string_lossy().to_string();
                         if matches!(
                             ctx.write_node(&s, &floor_val.to_string()),
                             WriteOutcome::Ok(_) | WriteOutcome::Clamped(_)
@@ -1167,7 +1185,8 @@ fn apply_profile_inner(
             } else {
                 ClusterRole::Big
             };
-            let pct = pct_for_role(cfg, p, role, pol_cnt, ultra);
+            let eff_hw_khz = topo.policies[topo.eff_idx].hw_max_khz;
+            let pct = pct_for_role(cfg, p, role, pol_cnt, eff_hw_khz, ultra);
             let cap = if pct > 0 && pct < 100 {
                 (pol.hw_max_khz * pct as u64) / 100
             } else {
@@ -1199,7 +1218,8 @@ fn apply_profile_inner(
             } else {
                 ClusterRole::Big
             };
-            let mut pct = pct_for_role(cfg, p, role, pol_cnt, ultra);
+            let eff_hw_khz = topo.policies[topo.eff_idx].hw_max_khz;
+            let mut pct = pct_for_role(cfg, p, role, pol_cnt, eff_hw_khz, ultra);
             let ceil = ceiling_above(i);
             if ceil > 0 {
                 pct = cluster_guard_pct(pol.hw_max_khz, pct, ceil);
@@ -1534,5 +1554,16 @@ mod tests {
         let got0 = sysfs::read_u64(ctx.cpubase.join("policy0/scaling_max_freq")).unwrap();
         assert!(got0 > 900_000, "dev thermal override must lift policy0 above OEM 900MHz, got {}", got0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_cluster_midrange_uses_little_pct_while_all_big_uses_mid_pct() {
+        let cfg = Config::default();
+        // Note 13 Pro / Pro+ (2-cluster, policy0 = 2.0GHz A55/A510) -> little pct (92 / 80)
+        assert_eq!(pct_for_role(&cfg, Profile::Balanced, ClusterRole::Eff, 2, 2_000_000, false), 92);
+        assert_eq!(pct_for_role(&cfg, Profile::Powersave, ClusterRole::Eff, 2, 2_000_000, false), 80);
+        // Snapdragon 8 Elite (2-cluster, policy0 = 3.53GHz Oryon) -> mid pct (65 / 50)
+        assert_eq!(pct_for_role(&cfg, Profile::Balanced, ClusterRole::Eff, 2, 3_532_800, false), 65);
+        assert_eq!(pct_for_role(&cfg, Profile::Powersave, ClusterRole::Eff, 2, 3_532_800, false), 50);
     }
 }

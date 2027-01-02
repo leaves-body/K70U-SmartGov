@@ -429,7 +429,7 @@ done
 if [ "$_restore_pending" -eq 0 ]; then
   rm -f "$RUNDIR/anim_scale.applied" "$RUNDIR/scan_tweak.applied" "$RUNDIR/ktrace.applied" \
         "$RUNDIR/ddr_floor.active" "$RUNDIR/qcom_gpu.active" "$RUNDIR/qcom_bus.active" \
-        "$RUNDIR/qcom_corectl.active" "$RUNDIR/hyperos_link.active" "$RUNDIR/restore.pending" 2>/dev/null
+        "$RUNDIR/qcom_corectl.active" "$RUNDIR/hyperos_link.active" "$RUNDIR/dev_therm.active" "$RUNDIR/restore.pending" 2>/dev/null
 fi
 # 若正常恢复或兜底恢复仍留下任何恢复依据，进入 pending，绝不删除快照与 .active/.applied 标记。
 for _mf in "$RUNDIR"/mine.*; do
@@ -443,7 +443,7 @@ for _rf in "$RUNDIR/settings.bak" "$RUNDIR/backup.tsv" "$RUNDIR/ppm.saved" \
            "$RUNDIR/gpu.state" "$RUNDIR/fast_chg.active" "$RUNDIR/bypass_chg.active" \
            "$RUNDIR/anim_scale.applied" "$RUNDIR/scan_tweak.applied" "$RUNDIR/ktrace.applied" \
            "$RUNDIR/ddr_floor.active" "$RUNDIR/qcom_gpu.active" "$RUNDIR/qcom_bus.active" \
-           "$RUNDIR/qcom_corectl.active" "$RUNDIR/hyperos_link.active" "$RUNDIR/restore.pending" \
+           "$RUNDIR/qcom_corectl.active" "$RUNDIR/hyperos_link.active" "$RUNDIR/dev_therm.active" "$RUNDIR/restore.pending" \
            "$RUNDIR/deep_sleep.active" "$RUNDIR/deep_scan.active"; do
   [ -f "$_rf" ] && _restore_pending=1
 done
@@ -462,7 +462,7 @@ else
   rm -f "$RUNDIR/fast_chg.active" "$RUNDIR/anim_scale.applied" "$RUNDIR/scan_tweak.applied" \
         "$RUNDIR/bypass_chg.active" "$RUNDIR/ddr_floor.active" "$RUNDIR/ktrace.applied" \
         "$RUNDIR/qcom_gpu.active" "$RUNDIR/qcom_bus.active" "$RUNDIR/qcom_corectl.active" \
-        "$RUNDIR/hyperos_link.active" "$RUNDIR/fence_batt_hot" "$RUNDIR/fence_batt_hot.state" \
+        "$RUNDIR/hyperos_link.active" "$RUNDIR/dev_therm.active" "$RUNDIR/fence_batt_hot" "$RUNDIR/fence_batt_hot.state" \
         "$RUNDIR/joyose_pkg.cache" \
         "$RUNDIR/backup.tsv" "$RUNDIR/settings.bak" "$RUNDIR/scened.pid" \
         "$RUNDIR/disabled" "$RUNDIR/user.disabled" "$RUNDIR/guard.disabled" \

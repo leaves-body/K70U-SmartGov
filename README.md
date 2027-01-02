@@ -22,7 +22,7 @@
     <a href="https://github.com/leaves-body/HyperServo/issues"><img alt="issues" src="https://img.shields.io/github/issues/leaves-body/HyperServo?label=issues&color=2f3640&labelColor=555" /></a>
     <img alt="android" src="https://img.shields.io/badge/Android-14%2B-3ddc84?labelColor=555" />
     <img alt="root" src="https://img.shields.io/badge/Magisk%20KernelSU%20APatch-8b5cf6?labelColor=555" />
-    <img alt="version" src="https://img.shields.io/badge/version-v3.0.3-3277f6?labelColor=555" />
+    <img alt="version" src="https://img.shields.io/badge/version-v3.0.4-3277f6?labelColor=555" />
   </p>
 </div>
 
@@ -30,7 +30,7 @@
 
 ## 简介
 
-**HyperServo** 是面向 **Xiaomi / Redmi / POCO** 的通用智能场景调度模块（天玑 / 骁龙双平台，HyperOS 含 HyperOS 4），模块 id `hyperservo`，配套 App `com.hyperservo.app`，当前 **v3.0.3 正式版**。Rust 原生守护负责调度/调参/遥测，Shell 负责围栏/Joyose/刷新率联动（围栏默认关闭、由用户在 App 中自行选择开启），配置契约 81 项。
+**HyperServo** 是面向 **Xiaomi / Redmi / POCO** 的通用智能场景调度模块（天玑 / 骁龙双平台，HyperOS 含 HyperOS 4），模块 id `hyperservo`，配套 App `com.hyperservo.app`，当前 **v3.0.4 正式版**。Rust 原生守护负责调度/调参/遥测，Shell 负责围栏/Joyose/刷新率联动（围栏默认关闭、由用户在 App 中自行选择开启），配置契约 81 项。
 Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 刷入即用、无需任何设置——模块会**自动识别你在干什么**（日常 / 游戏 / 息屏 / 夜间 / 低电量 / 过热 / 充电），实时在「均衡 / 省电 / 性能」三档间切换，**日常省电常驻、负载升均衡、游戏满血、过热自动降温**，全参数可还原，开机失败自动回滚，临时 Root 也安心。
@@ -86,7 +86,7 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 ---
 
-## 下载（v3.0.3 正式版）
+## 下载（v3.0.4 正式版）
 
 - **调度模块**：[HyperServo-module.zip](https://github.com/leaves-body/HyperServo/releases/latest/download/HyperServo-module.zip) —— 直链下载，永远指向最新版
 - **管理器 App**：[HyperServo-Manager-app.apk](https://github.com/leaves-body/HyperServo/releases/latest/download/HyperServo-Manager-app.apk) —— 直链下载，Android 8.0+
@@ -107,7 +107,13 @@ Magisk / KernelSU / APatch 通用，全参数可一键还原。
 
 ## 更新日志
 
-### v3.0.3（正式版，当前版本）—— Rust 原生调参与遥测 · 亮屏 2 秒守望切片 · GPU 原厂温控让位 · 配套 App v3.0.3
+### v3.0.4（正式版，当前版本）—— 刷新率强制锁 · 骁龙还原闭环 · 全局防闪修复 · 配套 App v3.0.4
+
+- **用户刷新率锁不让位系统省电**：用户在设置或分应用开启刷新率锁后，系统省电模式下不再妥协降回 60Hz，直通 SurfaceFlinger 强制锁定目标帧率，并避免污染 `settings.bak` 快照。
+- **骁龙 8+ Gen 1 等平台还原闭环修复**：修复 `qcom_bus` Rust/Shell 节点对齐（`min_freq` 优先回退 `boost_freq`）、`qcom_gpu` / `qcom_corectl` 还原卡死、`mi_thermald` 原厂限频下 CPU 回读误报、`dev_therm.active` 残留标记，以及省电模式下 `restore_settings` 误报失败。
+- **App v3.0.4**（versionCode 62）：新增性能模式快捷温控栏、全局弹出层/底栏 Mali GPU 防闪烁修复、液态玻璃悬浮底栏尺寸与透镜优化，同 ID 直接覆盖升级保留配置。
+
+### v3.0.3（历史正式版）—— Rust 原生调参与遥测 · 亮屏 2 秒守望切片 · GPU 原厂温控让位 · 配套 App v3.0.3
 - **Rust 原生核心**：常驻守护、调参引擎、电源控制与实时遥测迁移至静态 Rust 二进制 `hyperservod`；`rust_apply` 约 0–20ms，`ctl.sh telemetry` 直接 exec 原生 JSON 遥测。
 - **亮屏 2 秒守望切片**：前台切游戏或突发高载自动中断休眠复查，突发升档约 2–4 秒，降档保留迟滞防抖。
 - **GPU 让位**：均衡档默认 `GPU_BALANCED_PCT=70`（可设 0 不限），原厂温控或系统压更低时自动让位。

@@ -4,9 +4,9 @@
 RUNDIR=/data/adb/hyperservo
 
 ui_print "------------------------------------------"
-ui_print " HyperServo  v3.0.3"
+ui_print " HyperServo  v3.0.4"
 ui_print " 适配: Xiaomi / Redmi / POCO (HyperOS / MIUI)"
-ui_print " 本版: 全新模块id/新App包名，智能调度+场景感知+息屏深睡"
+ui_print " 本版: 刷新率强制锁不让位省电 · 骁龙还原闭环修复 · 智能调度"
 ui_print "------------------------------------------"
 
 DEV=$(getprop ro.product.device 2>/dev/null)
@@ -44,7 +44,7 @@ if [ "$SOC_OK" = "1" ] || [ "$IS_K70U" = "1" ]; then
   SOC_OK=1
 else
   case "$SOC_UP" in
-    *MT6895*|*MT6896*|*MT6897*|*MT6899*|*MT6983*|*MT6985*|*MT6989*|*MT699[0-9]*|    *SM8450*|*SM8475*|*SM8550*|*SM8635*|*SM8650*|*SM8735*|*SM8750*|*SM8[89][0-9][0-9]*|*SM9[0-9][0-9][0-9]*|    *TARO*|*CAPE*|*KALAMA*|*PINEAPPLE*|*CLIFFS*|*SUN*|*CANOE*|*XRING*|*X-RING*|    *SM7435*|*PARROT*|*SM7635*|*SM7450*|*DIWALI*|*SM7550*|*CROW*|*SM7475*|*SM7675*|*UKEE*|    *MT6886*|*MT6789*|*MT6833*) SOC_OK=1 ;;
+    *MT6886*|*MT6895*|*MT6896*|*MT6897*|*MT6899*|*MT6983*|*MT6985*|*MT6989*|*MT699[0-9]*|*MT7[0-9][0-9][0-9]*|*SM8450*|*SM8475*|*SM8550*|*SM8635*|*SM8650*|*SM8735*|*SM8750*|*SM8[89][0-9][0-9]*|*SM9[0-9][0-9][0-9]*|*TARO*|*CAPE*|*KALAMA*|*PINEAPPLE*|*CLIFFS*|*SUN*|*CANOE*|*XRING*|*X-RING*|*SM7435*|*PARROT*|*SM7635*|*VOLCANO*|*SM7450*|*DIWALI*|*SM7550*|*CROW*|*SM7475*|*SM7675*|*UKEE*) SOC_OK=1 ;;
   esac
 fi
 
@@ -57,8 +57,7 @@ if [ "$HIT" = "1" ] && [ "$SOC_OK" = "1" ]; then
 elif [ "$HIT" = "1" ] && [ "$SOC_OK" = "0" ]; then
   ui_print " ! 当前芯片平台 (${PLAT:-unknown}) 低于最低支持线"
   ui_print "   芯片型号: ${SOC_UP:-unknown}"
-  ui_print "   最低支持: 骁龙 7s Gen 2 及以上 / 天玑 8100 及以上"
-  ui_print "             另兼容天玑 7200 / Helio G99 / 天玑 6080"
+  ui_print "   最低支持: 骁龙 7s Gen 2 / 天玑 7200-Ultra (Note 13 Pro / Pro+) / 天玑 8100 及以上"
   ui_print "------------------------------------------"
   abort " ! 芯片平台过低，已中止安装"
 else

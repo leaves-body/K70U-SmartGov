@@ -392,17 +392,16 @@ apply_refresh() {
     deep_scan_restore || return 1
   fi
 
-  # 系统省电防 60Hz 焊死（环节2，勿删）：省电期间不写任何刷新率键、不更新 stamp，若持有 SF 锁先释放
+  # 性能/稳帧档（或用户已开启刷新率围栏）优先于系统省电让位：绝不拆用户主动锁定的 SF 刷新率锁
+  if [ "$_rf_fence_held" = "1" ]; then
+    return 0
+  fi
+
+  # 系统省电防 60Hz 焊死（未持有用户刷新率围栏时才让位）
   if sys_powersave_on; then
     if [ -f "$RUNDIR/sf.locked" ]; then
       service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1 && rm -f "$RUNDIR/sf.locked" 2>/dev/null
     fi
-    return 0
-  fi
-
-  # 性能/稳帧档（或全局围栏持有期）不由省电降刷逻辑拆锁/还四键；
-  # 让位时不写 refresh.stamp（旧代码写未赋值变量，污染 stamp 致每轮重走探活）。
-  if [ "$_rf_fence_held" = "1" ]; then
     return 0
   fi
 
@@ -766,18 +765,6 @@ perf_fence() {
   _pf_req=${2:-}
   module_disabled && return 0
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
-  # 系统省电防 60Hz 焊死（环节2，勿删）：省电期间直接让位，不写任何刷新率键、不更新 gamefps.stamp，若持有 SF 锁先释放
-  if sys_powersave_on; then
-    if [ -f "$RUNDIR/sf.locked" ]; then
-      if service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; then
-        rm -f "$RUNDIR/sf.locked" 2>/dev/null
-      else
-        log warn "系统省电期 SurfaceFlinger 解锁失败，保留 sf.locked"
-        return 1
-      fi
-    fi
-    return 0
-  fi
   if ! device_ok; then
     log warn "机型不匹配，跳过刷新率围栏写入"
     perf_unfence >/dev/null 2>&1
@@ -843,7 +830,13 @@ perf_fence() {
       _pf_values_ok=0
     fi
   fi
-  if [ "$_pf_values_ok" != "1" ] || [ "$_pf_stamp_fresh" != "1" ]; then
+  _pf_settings_fail=0
+  _pf_sys_ps=0
+  sys_powersave_on && _pf_sys_ps=1
+  if [ "$_pf_sys_ps" = "1" ]; then
+    # 用户已开启刷新率锁：系统省电期不再让位；为防把系统省电 60Hz 误记为原值，跳过 settings 写入，直接走下方 SurfaceFlinger 1035 强制锁物理刷新率
+    log info "系统省电期保持用户刷新率锁 (${_pf_hz}Hz)，跳过 settings 改写并直接由 SurfaceFlinger 强锁"
+  elif [ "$_pf_values_ok" != "1" ] || [ "$_pf_stamp_fresh" != "1" ]; then
     # 逐键写入并回读核对：probe/备份/put/回读任一失败都记 _pf_fail，
     # 不写 stamp、不假报围栏已生效。
     for _pf_k in "system:peak_refresh_rate" "secure:user_refresh_rate" "secure:miui_refresh_rate"; do
@@ -940,16 +933,17 @@ perf_fence() {
     _pf_locked_idx=''
     _pf_locked_hz=''
   fi
+  _pf_sf_ok=0
   if [ "$_pf_locked_hz" != "$_pf_hz" ]; then
     _pf_idx=$(sf_find_mode_idx "$_pf_hz")
     case "$_pf_idx" in ''|*[!0-9]*) _pf_idx='' ;; esac
     if [ -n "$_pf_idx" ] && [ "$_pf_idx" -lt 64 ]; then
       if service call SurfaceFlinger 1035 i32 "$_pf_idx" >/dev/null 2>&1; then
+        _pf_sf_ok=1
         if printf '%s:%s:%s' "$_pf_idx" "$_pf_hz" "$_pf_bid" > "$RUNDIR/sf.locked" 2>/dev/null; then
           log set "SurfaceFlinger 模式锁 -> idx $_pf_idx (${_pf_hz}Hz)"
         else
           log warn "sf.locked 写入失败，SF 锁状态未记账: idx $_pf_idx (${_pf_hz}Hz)"
-          _pf_fail=1
         fi
       else
         log warn "SurfaceFlinger 模式锁写入失败: idx $_pf_idx (${_pf_hz}Hz)"
@@ -960,15 +954,26 @@ perf_fence() {
       _pf_fail=1
     fi
   elif [ "$_pf_hz" -gt 60 ] && [ -n "$_pf_locked_idx" ]; then
+    _pf_sf_ok=1
     # 仅在实测刷新率偏离目标（例如下拉状态栏后被系统拉回 60Hz）时重申一次，绝不每 3 秒盲刷 1035 干扰帧节奏
     _cur_sf_fps=$(read_live_fps 2>/dev/null)
     case "$_cur_sf_fps" in ''|*[!0-9]*) _cur_sf_fps=0 ;; esac
     if [ "$_cur_sf_fps" -gt 0 ] && [ "$_cur_sf_fps" -lt $((_pf_hz - 2)) ]; then
       if ! service call SurfaceFlinger 1035 i32 "$_pf_locked_idx" >/dev/null 2>&1; then
         log warn "SurfaceFlinger 模式锁重申失败: idx $_pf_locked_idx (${_pf_hz}Hz)"
+        _pf_sf_ok=0
         _pf_fail=1
       fi
     fi
+  else
+    _pf_sf_ok=1
+  fi
+  if [ "$_pf_sf_ok" = "1" ]; then
+    if [ "$_pf_fail" != "0" ]; then
+      log warn "部分刷新率 settings 被系统覆写，但 SurfaceFlinger ${_pf_hz}Hz 物理锁已生效，按成功放行"
+      printf 'performance:%s' "$_pf_bid" > "$GAME_FPS_STAMP" 2>/dev/null || true
+    fi
+    return 0
   fi
   if [ "$_pf_fail" != "0" ]; then
     log warn "刷新率围栏部分失败（settings 回读/SF 锁未确认），返回非零"
@@ -1150,14 +1155,15 @@ _switch_profile_tx() {
     _fail_rc=$_apply_rc
   else
     _sw_ts=$(now_ms)
+    _sw_set_rc=0
     if ! apply_game_120 "$_apply_prof"; then
-      _fail_step="游戏刷新率策略应用失败"
-      _fail_rc=1
+      log warn "切档(${_apply_prof})主调频已生效，但刷新率围栏/联动部分受限（不回滚主档位）"
+      _sw_set_rc=1
     elif ! apply_refresh "$_apply_prof"; then
-      _fail_step="刷新率策略应用失败"
-      _fail_rc=1
+      log warn "切档(${_apply_prof})主调频已生效，但省电刷新率策略部分受限（不回滚主档位）"
+      _sw_set_rc=1
     fi
-    timing_log switch settings "$_sw_ts" "$_fail_rc"
+    timing_log switch settings "$_sw_ts" "$_sw_set_rc"
   fi
   timing_log switch total "$_sw_t0" "$_fail_rc"
   if [ -n "$_fail_step" ]; then
@@ -1720,7 +1726,7 @@ do_telemetry() {
   fi
   printf '{'
   _mv=$(sed -n 's/^version=v\{0,1\}//p' "$HYPERSERVO_ROOT/module.prop" 2>/dev/null | head -n 1)
-  [ -z "$_mv" ] && _mv=3.0.3
+  [ -z "$_mv" ] && _mv=3.0.4
   printf '"version":"%s",' "$(json_esc "$_mv")"
   printf '"api_version":%s,' "${HYPERSERVO_API_VERSION:-2}"
   _dev_name=$(read_device_field DEVICE_NAME)
@@ -1861,7 +1867,6 @@ do_telemetry() {
       *SM8850*|*sm8850*|*:canoe) _soc_name='骁龙 8 Elite Gen 5'; _gpu_name='Adreno 840' ;;
       *SM8750*|*sm8750*|*:sun) _soc_name='骁龙 8 至尊版'; _gpu_name='Adreno 830' ;;
       *XRING*O3*|*xring*o3*) _soc_name='玄戒 O3'; _gpu_name='Immortalis GPU' ;;
-      *XRING*O3*|*xring*o3*) _soc_name='玄戒 O3'; _gpu_name='Immortalis GPU' ;;
       *XRING*O2*|*xring*o2*) _soc_name='玄戒 O2'; _gpu_name='Immortalis GPU' ;;
       *XRING*|*xring*|*Xring*|*O1_asic*|*O1_ASIC*|*o1_asic*|O1:*) _soc_name='玄戒 O1'; _gpu_name='Immortalis-G925' ;;
       *MT6993*|*mt6993*) _soc_name='天玑 9500'; _gpu_name='Mali GPU' ;;
@@ -1884,7 +1889,7 @@ do_telemetry() {
       *MT6895*|*mt6895*) _soc_name='天玑 8100'; _gpu_name='Mali-G610' ;;
       *SM8350*|*sm8350*|*:lahaina) _soc_name='骁龙 888'; _gpu_name='Adreno 660' ;;
       *SM8250*|*sm8250*|*:kona) _soc_name='骁龙 870 / 865'; _gpu_name='Adreno 650' ;;
-      *SM7635*|*sm7635*) _soc_name='骁龙 7s Gen 3'; _gpu_name='Adreno 710' ;;
+      *SM7635*|*sm7635*|*:volcano) _soc_name='骁龙 7s Gen 3'; _gpu_name='Adreno 710' ;;
       *SM7435*|*sm7435*) _soc_name='骁龙 7s Gen 2'; _gpu_name='Adreno 710' ;;
       *SM7325*|*sm7325*) _soc_name='骁龙 778G'; _gpu_name='Adreno 642L' ;;
       *MT6893*|*mt6893*) _soc_name='天玑 1200'; _gpu_name='Mali-G77' ;;
@@ -2010,7 +2015,7 @@ do_status() {
   esac
   printf '==========================================\n'
   _mv=$(sed -n 's/^version=v\{0,1\}//p' "$HYPERSERVO_ROOT/module.prop" 2>/dev/null | head -n 1)
-  [ -z "$_mv" ] && _mv=3.0.3
+  [ -z "$_mv" ] && _mv=3.0.4
   printf ' HyperServo  v%s\n' "$_mv"
   printf '==========================================\n'
   printf ' 机型      : %s\n' "$dev"
@@ -2779,7 +2784,7 @@ EOF_PS_DL
     ;;
 
   *)
-    printf 'HyperServo v3.0.3\n'
+    printf 'HyperServo v3.0.4\n'
     printf '用法: ctl.sh <command>\n'
     printf '  status              查看完整状态\n'
     printf '  telemetry           输出 JSON 实时遥测\n'

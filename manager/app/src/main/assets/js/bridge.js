@@ -1,7 +1,7 @@
 /* HyperServo Bridge, Toast, Theme & Tab Navigation */
 var CTL = 'sh /data/adb/modules/hyperservo/bin/ctl.sh ';
 var bridge = window.ksu || window.KernelSU || window.KsuJSI || null;
-var MIN_REC_MOD_VER = '3.0.3';
+var MIN_REC_MOD_VER = '3.0.4';
 var APP_MIN_API_VER = 2;
 var APP_MAX_API_VER = 2;
 var bridgeOK = !!(bridge && typeof bridge.exec === 'function');

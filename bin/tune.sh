@@ -419,12 +419,12 @@ _pct_for_role() {
   case "$P:$1" in
     game_sustain:eff)
       # 2 簇芯片（如骁龙 8 Elite 6+2）无传统小核簇，低频簇实为性能大核簇，按中核比例控频避免倒挂
-      if [ "$_pol_cnt" -eq 2 ]; then _PCT_ROLE=$(num "$(cfg_get GAME_SUSTAIN_MID_PCT 95)"); else _PCT_ROLE=$(num "$(cfg_get GAME_SUSTAIN_LITTLE_PCT 100)"); fi
+      if [ "$_pol_cnt" -eq 2 ] && [ "${_f_low:-0}" -ge 2600000 ]; then _PCT_ROLE=$(num "$(cfg_get GAME_SUSTAIN_MID_PCT 95)"); else _PCT_ROLE=$(num "$(cfg_get GAME_SUSTAIN_LITTLE_PCT 100)"); fi
       ;;
     game_sustain:big)   _PCT_ROLE=$(num "$(cfg_get GAME_SUSTAIN_MID_PCT 95)") ;;
     game_sustain:prime) _PCT_ROLE=$(num "$(cfg_get GAME_SUSTAIN_BIG_PCT 90)") ;;
     balanced:eff)
-      if [ "$_pol_cnt" -eq 2 ]; then _PCT_ROLE=$(num "$(cfg_get BAL_PCT_MID 65)"); else _PCT_ROLE=$(num "$(cfg_get BAL_PCT_LITTLE 92)"); fi
+      if [ "$_pol_cnt" -eq 2 ] && [ "${_f_low:-0}" -ge 2600000 ]; then _PCT_ROLE=$(num "$(cfg_get BAL_PCT_MID 65)"); else _PCT_ROLE=$(num "$(cfg_get BAL_PCT_LITTLE 92)"); fi
       ;;
     balanced:big)     _PCT_ROLE=$(num "$(cfg_get BAL_PCT_MID 65)") ;;
     balanced:prime)   _PCT_ROLE=$(num "$(cfg_get BAL_PCT_BIG 60)") ;;
@@ -432,7 +432,7 @@ _pct_for_role() {
     deep_sleep:big)   _PCT_ROLE=1 ;;
     deep_sleep:prime) _PCT_ROLE=1 ;;
     powersave:eff)
-      if [ "$_pol_cnt" -eq 2 ]; then
+      if [ "$_pol_cnt" -eq 2 ] && [ "${_f_low:-0}" -ge 2600000 ]; then
         if [ "$_ULTRA_PS" = "1" ]; then _PCT_ROLE=40; else _PCT_ROLE=$(num "$(cfg_get POW_PCT_MID 50)"); fi
       else
         if [ "$_ULTRA_PS" = "1" ]; then _PCT_ROLE=60; else _PCT_ROLE=$(num "$(cfg_get POW_PCT_LITTLE 80)"); fi
@@ -1299,7 +1299,7 @@ _qdev_restore() {
   for _qdr_n in $_qdr_nodes; do
     # 清单路径白名单校验，防标记文件被污染后还原任意节点
     case "$_qdr_kind:$_qdr_n" in
-      bus:/sys/devices/system/cpu/bus_dcvs/*/min_freq) ;;
+      bus:/sys/devices/system/cpu/bus_dcvs/*/min_freq|bus:/sys/devices/system/cpu/bus_dcvs/*/boost_freq) ;;
       core:/sys/devices/system/cpu/cpu*/core_ctl/min_cpus)
         case "$_qdr_n" in */cpu0/core_ctl/min_cpus) continue ;; esac
         ;;

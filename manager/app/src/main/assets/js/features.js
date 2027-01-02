@@ -210,7 +210,7 @@ function getLocalAppVer() {
       if (v) return String(v).replace(/^v/, '');
     }
   } catch (e) {}
-  return '3.0.3';
+  return '3.0.4';
 }
 function cmpVer(a, b) {
   /* 归一化：去 v 前缀与 +build 元数据，beta8 -> beta.8，避免同版 beta 误判大小 */

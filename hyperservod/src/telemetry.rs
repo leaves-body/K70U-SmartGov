@@ -427,18 +427,22 @@ fn read_hw_info(ctx: &GuardContext, is_k70u: bool) -> (String, String) {
         ("骁龙 870 / 865".into(), "Adreno 650".into())
     } else if up.contains("SM7675") {
         ("骁龙 7+ Gen 3".into(), "Adreno 732".into())
-    } else if up.contains("SM7475") {
+    } else if up.contains("SM7475") || up.contains("UKEE") {
         ("骁龙 7+ Gen 2".into(), "Adreno 725".into())
     } else if up.contains("SM7550") || up.contains("CROW") {
         ("骁龙 7 Gen 3".into(), "Adreno 720".into())
+    } else if up.contains("SM7450") || up.contains("DIWALI") {
+        ("骁龙 7 Gen 1".into(), "Adreno 644".into())
     } else if up.contains("SM7635") || up.contains("VOLCANO") {
         ("骁龙 7s Gen 3".into(), "Adreno 710".into())
-    } else if up.contains("SM7435") || up.contains("PARROT") {
-        ("骁龙 7s Gen 2".into(), "Adreno 710".into())
-    } else if up.contains("SM7325") {
-        ("骁龙 778G".into(), "Adreno 642L".into())
     } else if up.contains("SM6450") {
         ("骁龙 6 Gen 1".into(), "Adreno 710".into())
+    } else if up.contains("SM7435") {
+        ("骁龙 7s Gen 2".into(), "Adreno 710".into())
+    } else if up.contains("PARROT") {
+        ("骁龙 7s Gen 2 / 6 Gen 1".into(), "Adreno 710".into())
+    } else if up.contains("SM7325") {
+        ("骁龙 778G".into(), "Adreno 642L".into())
     } else if up.contains("SM6375") {
         ("骁龙 695".into(), "Adreno 619".into())
     } else if up.contains("SM6225") {

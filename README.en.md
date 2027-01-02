@@ -22,7 +22,7 @@
     <a href="https://github.com/leaves-body/HyperServo/issues"><img alt="issues" src="https://img.shields.io/github/issues/leaves-body/HyperServo?label=issues&color=2f3640&labelColor=555" /></a>
     <img alt="android" src="https://img.shields.io/badge/Android-14%2B-3ddc84?labelColor=555" />
     <img alt="root" src="https://img.shields.io/badge/Magisk%20KernelSU%20APatch-8b5cf6?labelColor=555" />
-    <img alt="version" src="https://img.shields.io/badge/version-v3.0.3-3277f6?labelColor=555" />
+    <img alt="version" src="https://img.shields.io/badge/version-v3.0.4-3277f6?labelColor=555" />
   </p>
 </div>
 
@@ -33,7 +33,7 @@
 **HyperServo** is a universal scene-aware tuning module for
 **Xiaomi / Redmi / POCO** devices (Dimensity / Snapdragon, HyperOS incl.
 HyperOS 4). Module id `hyperservo`, companion app `com.hyperservo.app`,
-currently **v3.0.3 (stable)**. A native Rust daemon handles scheduling/tuning/
+currently **v3.0.4 (stable)**. A native Rust daemon handles scheduling/tuning/
 telemetry; Shell handles fence/Joyose/refresh linkage (the display fence is
 off by default and opt-in from the app). 81 config keys. Works with Magisk / KernelSU / APatch. Every parameter it touches
 can be fully restored.
@@ -78,10 +78,11 @@ with temporary root.
    supported in three node formats); `restore` only undoes HyperServo's own
    changes and never touches stock settings.
 
-## Download (v3.0.3 stable)
+## Download (v3.0.4 stable)
 
 - **Module**: [HyperServo-module.zip](https://github.com/leaves-body/HyperServo/releases/latest/download/HyperServo-module.zip) — direct link, always points to the latest release
 - **Manager app**: [HyperServo-Manager-app.apk](https://github.com/leaves-body/HyperServo/releases/latest/download/HyperServo-Manager-app.apk) — direct link, Android 8.0+
+- **China mirror (faster)**: [Module ZIP (gh-proxy)](https://gh-proxy.com/https://github.com/leaves-body/HyperServo/releases/latest/download/HyperServo-module.zip) · [App APK (gh-proxy)](https://gh-proxy.com/https://github.com/leaves-body/HyperServo/releases/latest/download/HyperServo-Manager-app.apk)
 
 ## Install
 
@@ -108,7 +109,14 @@ with temporary root.
 
 ## Changelog
 
-### v3.0.3 (stable, current) — native Rust tuning & telemetry · 2s wake-screen watch slice · GPU OEM-thermal yield · app v3.0.3
+### v3.0.4 (stable, current) — persistent refresh lock · Snapdragon restore closure · 7s Gen 2 support · App v3.0.4
+
+- **Refresh lock holds under system battery saver**: user-enabled refresh locks keep the SurfaceFlinger physical mode lock and protect settings snapshots from being overwritten by 60Hz saver values.
+- **Snapdragon restore closure**: adds `boost_freq` restore, default fallbacks for `idle_timer`/`core_ctl` (`core_ctl`), and avoids false failure reports under OEM thermal caps; `dev_therm.active` cleaned on uninstall.
+- **SoC support extended**: adds Snapdragon 7s Gen 2 (`SM7435` / `parrot`), 7s Gen 3, 7 Gen 1, 7 Gen 3 and Dimensity 7200-Ultra (`MT6886`) to both install and runtime guards. Two-cluster CPUs with low cluster >= 2.6GHz tuned as performance cluster.
+- **App v3.0.4** (versionCode 62): quick thermal-preset switcher in performance mode and liquid glass droplet dock; recommended module version synced to v3.0.4.
+
+### v3.0.3 (previous) — native Rust tuning & telemetry · 2s wake-screen watch slice · GPU OEM-thermal yield · app v3.0.3
 - **Rust native core**: daemon, apply engine, power control and JSON telemetry run in static `hyperservod` (`rust_apply` ~0–20ms, `ctl.sh telemetry` execs native binary directly).
 - **2-second watch slice**: wakes immediately on foreground game / burst load for 2–4s ramp-up; hysteresis retained on ramp-down.
 - **GPU yield**: balanced profile defaults to `GPU_BALANCED_PCT=70` (0 = unlimited), yields to lower OEM thermal limits.

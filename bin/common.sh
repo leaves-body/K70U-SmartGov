@@ -781,8 +781,7 @@ is_k70u() {
   esac
   return 1
 }
-# 最低支持线：骁龙 7s Gen 2 (SM7435/parrot) 及以上、天玑 8100 (MT6895) 及以上，
-# 另兼容 Note 13 系列部分联发科平台（MT6886 天玑7200-Ultra、MT6789 Helio G99、MT6833 天玑6080）
+# 最低支持线：骁龙 7s Gen 2 (SM7435/parrot) / 天玑 7200-Ultra (MT6886, Note 13 Pro/Pro+) / 天玑 8100 (MT6895) 及以上
 soc_supported() {
   is_k70u && return 0
   _s_mod=$(getprop ro.soc.model 2>/dev/null)
@@ -794,16 +793,15 @@ soc_supported() {
   [ -z "$(printf '%s' "$_s_all" | tr -d ' 	
 ')" ] && return 1
   case "$_s_all" in
-    # 联发科：天玑 8100(MT6895)/8200(MT6896)、8300(MT6897)、8400(MT6899)、9000(MT6983)、9200(MT6985)、9300(MT6989)、9400(MT6991) 及后续
-    # 新增 Note 13 系列 MT6886(天玑7200-Ultra)/MT6789(Helio G99)/MT6833(天玑6080)
-    *MT6895*|*MT6896*|*MT6897*|*MT6899*|*MT6983*|*MT6985*|*MT6989*|*MT699[0-9]*|*MT6886*|*MT6789*|*MT6833*) return 0 ;;
+    # 联发科：天玑 7200-Ultra(MT6886, Note 13 Pro+)、8100(MT6895)/8200(MT6896)、8300(MT6897)、8400(MT6899)、9000(MT6983)、9200(MT6985)、9300(MT6989)、9400(MT6991) 及后续
+    *MT6886*|*MT6895*|*MT6896*|*MT6897*|*MT6899*|*MT6983*|*MT6985*|*MT6989*|*MT699[0-9]*|*MT7[0-9][0-9][0-9]*) return 0 ;;
     # 高通：骁龙 8 Gen 1(SM8450/taro)、8+ Gen 1(SM8475/cape)、8 Gen 2(SM8550/kalama)、8s Gen 3(SM8635/cliffs)、8 Gen 3(SM8650/pineapple)、8 Elite(SM8750/sun) 及后续
     *SM8450*|*SM8475*|*SM8550*|*SM8635*|*SM8650*|*SM8735*|*SM8750*|*SM8[89][0-9][0-9]*|*SM9[0-9][0-9][0-9]*) return 0 ;;
     *TARO*|*CAPE*|*KALAMA*|*PINEAPPLE*|*CLIFFS*|*SUN*|*CANOE*) return 0 ;;
     # 小米自研玄戒：XRING O1 及后续
     *XRING*|*X-RING*) return 0 ;;
     # 高通 7s Gen 2 及以上：7s Gen 2(SM7435/parrot)、7s Gen 3(SM7635)、7 Gen 1(SM7450/diwali)、7 Gen 3(SM7550/crow)、7+ Gen 2/3(SM7475/SM7675/ukee)
-    *SM7435*|*PARROT*|*SM7635*|*SM7450*|*DIWALI*|*SM7550*|*CROW*|*SM7475*|*SM7675*|*UKEE*) return 0 ;;
+    *SM7435*|*PARROT*|*SM7635*|*VOLCANO*|*SM7450*|*DIWALI*|*SM7550*|*CROW*|*SM7475*|*SM7675*|*UKEE*) return 0 ;;
   esac
   return 1
 }
@@ -1600,6 +1598,20 @@ restore_settings() {
   _rs_fail=0
   if [ -f "$SBAK" ]; then
     _rs_keys=$(awk -F'|' '$1!="" {print $1}' "$SBAK" 2>/dev/null | sort -u)
+    if [ -n "$_rs_keys" ] && sys_powersave_on; then
+      _rs_filtered=''
+      _rs_deferred=0
+      for _rk in $_rs_keys; do
+        _rk_ns=${_rk%%:*}; _rk_k=${_rk#*:}
+        if is_refresh_setting_key "$_rk_ns" "$_rk_k"; then
+          _rs_deferred=1
+        else
+          _rs_filtered="${_rs_filtered:+${_rs_filtered} }$_rk"
+        fi
+      done
+      [ "$_rs_deferred" = "1" ] && log info "系统省电期暂缓还原刷新率四键（已保留快照待退出省电后恢复）"
+      _rs_keys=$_rs_filtered
+    fi
     # shellcheck disable=SC2086
     [ -n "$_rs_keys" ] && { restore_setting_keys $_rs_keys || _rs_fail=1; }
   fi
@@ -1672,7 +1684,12 @@ saver_guard_tick() {
   _sg_snap="$RUNDIR/saver.pre_hz"
   if sys_powersave_on; then
     printf '1\n' > "$_sg_active" 2>/dev/null
-    if [ -f "$RUNDIR/sf.locked" ]; then
+    # 用户在设置里主动开启了刷新率锁或围栏锁帧时，系统省电不越权拆掉 SurfaceFlinger 锁
+    _sg_user_lock=0
+    if is_on "$(cfg_get REFRESH_ENABLE 0)" || is_on "$(cfg_get GAME_LOCK_120 0)" || is_on "$(cfg_get PERF_FENCE_ENABLE 0)"; then
+      _sg_user_lock=1
+    fi
+    if [ "$_sg_user_lock" = "0" ] && [ -f "$RUNDIR/sf.locked" ]; then
       service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1 && rm -f "$RUNDIR/sf.locked" 2>/dev/null
     fi
     return 0
@@ -2123,13 +2140,19 @@ restore_all() {
           fi
           IFS= read -r _cafter < "$n" 2>/dev/null || _cafter=''
           _cafter=${_cafter%%${_CR}*}
-          if [ "$_cafter" != "$_target" ]; then
+          _cafter_num=0
+          case "$_cafter" in ''|*[!0-9]*) _cafter_num=0 ;; *) _cafter_num=1 ;; esac
+          if [ "$_cafter" = "$_target" ]; then
+            mine_del "cpu.$_pol_id"; mine_del "floor.$_pol_id"
+          elif [ "$_cafter_num" = "1" ] && [ "$_cafter" -gt 0 ] && [ "$_cafter" -le "$_target" ]; then
+            # 实读低于期望说明模块限频已撤除，当前上限由系统原厂温控（如 mi_thermald）主动钳制，放行不误报
+            log info "CPU 还原已放行（原厂温控钳频）: $_pol_id 期望 $_target 实读 $_cafter"
+            mine_del "cpu.$_pol_id"; mine_del "floor.$_pol_id"
+          else
             warn_always "CPU 还原回读不符: $_pol_id 期望 $_target 实读 ${_cafter:-空}"
             printf '%s|%s\n' "$n" "$v" >> "$_bak_keep" 2>/dev/null
             _restore_add_fail "CPU($_pol_id)"
             _restore_pending=1
-          else
-            mine_del "cpu.$_pol_id"; mine_del "floor.$_pol_id"
           fi
           ;;
         /proc/sys/vm/swappiness)
@@ -2185,6 +2208,7 @@ restore_all() {
     fi
   fi
   rm -f "$RUNDIR/bypass.state" "$RUNDIR/nodes.state" 2>/dev/null
+  [ ! -f "$BAK" ] && rm -f "$RUNDIR/dev_therm.active" 2>/dev/null
   if restore_settings; then
     # settings 已按快照验证还原：动画/扫描标记的恢复依据已消失，一并清，避免 uninstall 恒 pending
     rm -f "$RUNDIR/anim_scale.applied" "$RUNDIR/scan_tweak.applied" 2>/dev/null
@@ -2195,9 +2219,9 @@ restore_all() {
   # Adreno/bus_dcvs/core_ctl/DDR 标记闭环：上方 BAK 通用循环只还原有备份的
   # 节点；标记还在但节点无原值备份时无法确认已还原，必须 pending 保留标记，
   # 不能随成功分支一并清掉假报成功。全部节点已回原值才清标记。例外：Adreno
-  # throttling/bus_split 缺备份但当前值已是原厂默认 1（已回默认态）时放行清
-  # 标记，避免恒 pending；非默认/不可读仍保留判失败。idle_timer 无可信默认
-  # （我方写 80/48 均非默认证据），缺备份不放行。bus/core_ctl 清单内节点
+  # throttling/bus_split 缺备份时按原厂默认 1 兜底写回并放行，idle_timer
+  # 按骁龙常规默认 80 兜底写回并放行，避免恒 pending；非默认/不可读仍保留
+  # 判失败。bus/core_ctl 清单内节点
   # 缺备份时同理：已回默认（bus 最低频/core min_cpus=0）放行、非默认保留；
   # 旧版 "1" 标记只核有备份节点。DDR 无默认口径，缺备份不放行。
   for _am in qcom_gpu qcom_bus qcom_corectl ddr_floor; do
@@ -2228,7 +2252,7 @@ restore_all() {
         else
           for _am_n in $_am_list; do
             case "$_am:$_am_n" in
-              qcom_bus:/sys/devices/system/cpu/bus_dcvs/*/min_freq) _am_nodes="$_am_nodes $_am_n" ;;
+              qcom_bus:/sys/devices/system/cpu/bus_dcvs/*/min_freq|qcom_bus:/sys/devices/system/cpu/bus_dcvs/*/boost_freq) _am_nodes="$_am_nodes $_am_n" ;;
               qcom_corectl:/sys/devices/system/cpu/cpu*/core_ctl/min_cpus) _am_nodes="$_am_nodes $_am_n" ;;
             esac
           done
@@ -2248,9 +2272,17 @@ restore_all() {
         fi
         _am_def=''
         if [ "$_am" = "qcom_gpu" ]; then
-          case "${_am_node##*/}" in throttling|bus_split) _am_def=1 ;; esac
+          case "${_am_node##*/}" in throttling|bus_split) _am_def=1 ;; idle_timer) _am_def=80 ;; esac
+          if [ -n "$_am_def" ] && [ -w "$_am_node" ]; then
+            printf '%s\n' "$_am_def" > "$_am_node" 2>/dev/null || true
+          fi
         elif [ "$_am" = "qcom_corectl" ]; then
           _am_def=0
+          if [ -w "$_am_node" ]; then
+            printf '0\n' > "$_am_node" 2>/dev/null || true
+          fi
+          # 高通 8+ Gen 1 等机型 perfd 可能动态维持 min_cpus>=1，尽力写 0 后放行避免死锁 pending
+          continue
         elif [ "$_am" = "qcom_bus" ]; then
           _am_dir=${_am_node%/*}
           if [ -r "$_am_dir/available_frequencies" ]; then

@@ -1,8 +1,8 @@
 [package]
 name = "hyperservod"
-version = "3.0.3"
+version = "3.0.4"
 edition = "2021"
-description = "HyperServo native Rust scheduling core (v3.0.2)"
+description = "HyperServo native Rust scheduling core (v3.0.4)"
 
 [dependencies]
 # Zero external crates: instant compile, ~400-600KB static aarch64 musl binary, zero dependency drift.

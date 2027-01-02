@@ -85,7 +85,7 @@
 
   window.APP_I18N_MAP = {
     '本机模块版本偏旧': { 'en': 'Module version outdated' },
-    '，建议升级至 v3.0.3 或更高以启用完整特性': { 'en': ' — upgrade to v3.0.3 or higher for full features' },
+    '，建议升级至 v3.0.4 或更高以启用完整特性': { 'en': ' — upgrade to v3.0.4 or higher for full features' },
     '去更新': { 'en': 'Update' },
     '运行中': { 'en': 'Active' },
     '读取中…': { 'en': 'Loading…' },
