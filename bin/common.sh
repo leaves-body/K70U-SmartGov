@@ -781,7 +781,8 @@ is_k70u() {
   esac
   return 1
 }
-# 最低支持线：天玑 8100 (MT6895) / 骁龙 7+ Gen 2 (SM7475) / 骁龙 8 Gen 1 (SM8450) 及以上
+# 最低支持线：天玑 8100 (MT6895) / 骁龙 7 Gen 3 (SM7550) / 骁龙 7+ Gen 2 (SM7475) 及以上，
+# 另兼容 Note 13 系列主流平台（SM7435/parrot 骁龙7s Gen2、MT6886 天玑7200-Ultra、MT6789 G99、MT6833 天玑6080）
 soc_supported() {
   is_k70u && return 0
   _s_mod=$(getprop ro.soc.model 2>/dev/null)
@@ -793,15 +794,16 @@ soc_supported() {
   [ -z "$(printf '%s' "$_s_all" | tr -d ' 	
 ')" ] && return 1
   case "$_s_all" in
-    # 联发科：天玑 8100/8200(MT6895)、8300(MT6897)、8400(MT6899)、9000(MT6983)、9200(MT6985)、9300(MT6989)、9400(MT6991) 及后续
-    *MT6895*|*MT6897*|*MT6899*|*MT6983*|*MT6985*|*MT6989*|*MT699[0-9]*|*MT7[0-9][0-9][0-9]*) return 0 ;;
+    # 联发科：天玑 8100(MT6895)/8200(MT6896)、8300(MT6897)、8400(MT6899)、9000(MT6983)、9200(MT6985)、9300(MT6989)、9400(MT6991) 及后续
+    # 新增 Note 13 系列 MT6886(天玑7200-Ultra)/MT6789(Helio G99)/MT6833(天玑6080)
+    *MT6895*|*MT6896*|*MT6897*|*MT6899*|*MT6983*|*MT6985*|*MT6989*|*MT699[0-9]*|*MT6886*|*MT6789*|*MT6833*) return 0 ;;
     # 高通：骁龙 8 Gen 1(SM8450/taro)、8+ Gen 1(SM8475/cape)、8 Gen 2(SM8550/kalama)、8s Gen 3(SM8635/cliffs)、8 Gen 3(SM8650/pineapple)、8 Elite(SM8750/sun) 及后续
     *SM8450*|*SM8475*|*SM8550*|*SM8635*|*SM8650*|*SM8735*|*SM8750*|*SM8[89][0-9][0-9]*|*SM9[0-9][0-9][0-9]*) return 0 ;;
     *TARO*|*CAPE*|*KALAMA*|*PINEAPPLE*|*CLIFFS*|*SUN*|*CANOE*) return 0 ;;
     # 小米自研玄戒：XRING O1 及后续
     *XRING*|*X-RING*) return 0 ;;
-    # 高通次旗舰：骁龙 7+ Gen 2(SM7475/ukee)、7+ Gen 3(SM7675) 及后续 7+
-    *SM7475*|*SM7675*|*UKEE*) return 0 ;;
+    # 高通次旗舰/中端：7 Gen 3(SM7550/crow)、7+ Gen 2(SM7475/ukee)、7+ Gen 3(SM7675)、Note 13 Pro 5G 7s Gen 2(SM7435/parrot)
+    *SM7550*|*CROW*|*SM7475*|*SM7675*|*UKEE*|*SM7435*|*PARROT*) return 0 ;;
   esac
   return 1
 }

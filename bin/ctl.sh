@@ -1898,6 +1898,7 @@ do_telemetry() {
       *MT6789*|*mt6789*) _soc_name='Helio G99-Ultra'; _gpu_name='Mali-G57' ;;
       *SM7550*|*sm7550*|*:crow) _soc_name='骁龙 7 Gen 3'; _gpu_name='Adreno 720' ;;
       *SM6450*|*sm6450*) _soc_name='骁龙 6 Gen 1'; _gpu_name='Adreno 710' ;;
+      *parrot*|*PARROT*) _soc_name='骁龙 7s Gen 2 / 6 Gen 1'; _gpu_name='Adreno 710' ;;
       *SM6375*|*sm6375*) _soc_name='骁龙 695'; _gpu_name='Adreno 619' ;;
       *SM6225*|*sm6225*) _soc_name='骁龙 685 / 680'; _gpu_name='Adreno 610' ;;
       *SM4450*|*sm4450*) _soc_name='骁龙 4 Gen 2'; _gpu_name='Adreno 613' ;;
