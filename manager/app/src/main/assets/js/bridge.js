@@ -649,7 +649,6 @@ function switchTab(pg) {
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) { b.classList.toggle('on', b.dataset.pg === pg); });
   var lens = document.getElementById('dockLens');
   if (lens) lens.style.transform = 'translateX(' + ((_TAB_IDX[pg] || 0) * 100) + '%)';
-  try { if (bridge && typeof bridge.setNativeDockTab === 'function') bridge.setNativeDockTab(pg); } catch (e) {}
   Array.prototype.forEach.call(document.querySelectorAll('.page'), function (p) { p.classList.toggle('on', p.id === 'pg-' + pg); });
   document.getElementById('pgTitle').textContent = PAGE_META[pg][0];
   document.getElementById('pgSub').textContent = PAGE_META[pg][1];
@@ -901,40 +900,142 @@ window.watchLastApply = watchLastApply;
 })();
 
 
-/* 原生 Android 13+ AGSL 液态玻璃底栏桥接与遮罩自动避让 */
-(function initNativeLiquidGlassDock() {
-  var hasNative = false;
-  try {
-    hasNative = !!(bridge && typeof bridge.hasNativeDock === 'function' && bridge.hasNativeDock());
-  } catch (e) { hasNative = false; }
-  if (!hasNative) return;
-  document.documentElement.classList.add('hs-native-dock');
 
-  var OVERLAY_SEL = '#sgTimeSheet.on, #sgTimeMask.on, .picker-mask.on, .ios-mask.on, .hpop-mask.on, #devOverlay.on, #sgDrawerPanel.on, #sgDrawerMask.on, #xdSubPage.on, #bgSubPage.on, #donateSubPage.on';
-  var lastVisible = null;
-  var rafId = 0;
+/* Chromium WebView 液态玻璃 SDF 位移贴图生成（仅尺寸变化时跑一次，零闪烁、零逐帧开销）+ 拖动切页 */
+(function initWebLiquidGlassDock() {
+  var dock = document.getElementById('mainDock');
+  var lens = document.getElementById('dockLens');
+  var flt = document.getElementById('lg-dock-refract');
+  var fe = document.getElementById('lgDockMapImg');
+  if (!dock) return;
 
-  function syncNativeDockVis() {
-    rafId = 0;
-    var obLocked = document.body.classList.contains('ob-locked') || document.documentElement.getAttribute('data-ob-init') === '1';
-    var hasOverlay = !!document.querySelector(OVERLAY_SEL);
-    var show = !(obLocked || hasOverlay);
-    if (show !== lastVisible) {
-      lastVisible = show;
-      try { bridge.setNativeDockVisible(show); } catch (e) {}
+  function buildDockMap() {
+    if (!flt || !fe) return;
+    var r = dock.getBoundingClientRect();
+    var w = Math.round(r.width) || 298;
+    var h = Math.round(r.height) || 55;
+    if (w < 40 || h < 20) return;
+    var radius = Math.round(h / 2);
+    var bezel = 22;
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    var ctx = c.getContext('2d');
+    if (!ctx) return;
+    var img = ctx.createImageData(w, h);
+    var d = img.data;
+    var hx = w / 2, hy = h / 2;
+    var bx = Math.max(0, hx - radius), by = Math.max(0, hy - radius);
+
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        var px = x - hx, py = y - hy;
+        var qx = Math.abs(px) - bx, qy = Math.abs(py) - by;
+        var ox = Math.max(qx, 0), oy = Math.max(qy, 0);
+        var outside = Math.hypot(ox, oy);
+        var inside = Math.min(Math.max(qx, qy), 0);
+        var sdf = outside + inside - radius;
+
+        var dx = 0, dy = 0;
+        if (sdf <= 0) {
+          var nx = 0, ny = 0;
+          if (ox > 0 || oy > 0) {
+            var len = Math.hypot(ox, oy) || 1;
+            nx = (px >= 0 ? 1 : -1) * (ox / len);
+            ny = (py >= 0 ? 1 : -1) * (oy / len);
+          } else if (qx > qy) {
+            nx = px >= 0 ? 1 : -1;
+          } else {
+            ny = py >= 0 ? 1 : -1;
+          }
+          var dist = -sdf;
+          if (dist < bezel) {
+            var t = dist / bezel;
+            var mag = Math.pow(1 - t, 1.85) * 0.95 + 0.05;
+            dx = -nx * mag;
+            dy = -ny * mag;
+          } else {
+            dx = -(px / hx) * 0.05;
+            dy = -(py / hy) * 0.05;
+          }
+        }
+        var idx = (y * w + x) * 4;
+        d[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
+        d[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
+        d[idx + 2] = 128;
+        d[idx + 3] = 255;
+      }
     }
+    ctx.putImageData(img, 0, 0);
+    flt.setAttribute('width', String(w));
+    flt.setAttribute('height', String(h));
+    fe.setAttribute('width', String(w));
+    fe.setAttribute('height', String(h));
+    fe.setAttribute('href', c.toDataURL('image/png'));
   }
 
-  function scheduleSync() {
-    if (!rafId) rafId = requestAnimationFrame(syncNativeDockVis);
+  requestAnimationFrame(buildDockMap);
+  var resizeTimer = 0;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(buildDockMap, 120);
+  });
+
+  // 按住底栏气泡左右拖动切页
+  if (!lens) return;
+  var tabKeys = ['home', 'debug', 'logs', 'settings'];
+  var dragging = false, startX = 0, moved = false, lastHover = -1, suppressClick = false;
+  dock.addEventListener('click', function (e) {
+    if (suppressClick) { suppressClick = false; e.stopPropagation(); e.preventDefault(); }
+  }, true);
+  dock.addEventListener('pointerdown', function (e) {
+    dragging = true;
+    moved = false;
+    startX = e.clientX;
+    lastHover = _TAB_IDX[curTab] || 0;
+  });
+  dock.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    if (Math.abs(e.clientX - startX) > 8) moved = true;
+    if (!moved) return;
+    var r = dock.getBoundingClientRect();
+    var innerW = r.width - 8;
+    var tabW = innerW / 4;
+    if (tabW <= 0) return;
+    var rel = Math.max(0, Math.min(innerW - tabW, e.clientX - r.left - 4 - tabW / 2));
+    var pct = (rel / tabW) * 100;
+    lens.style.transition = 'none';
+    lens.style.transform = 'translateX(' + pct + '%) scale(1.05, 1.07)';
+    var hoverIdx = Math.max(0, Math.min(3, Math.round(rel / tabW)));
+    if (hoverIdx !== lastHover) {
+      lastHover = hoverIdx;
+      haptic('light');
+    }
+  });
+  function finishDrag(e, cancelled) {
+    if (!dragging) return;
+    dragging = false;
+    lens.style.transition = '';
+    if (!moved || cancelled) {
+      lens.style.transform = 'translateX(' + ((_TAB_IDX[curTab] || 0) * 100) + '%)';
+      return;
+    }
+    var r = dock.getBoundingClientRect();
+    var idx = Math.max(0, Math.min(3, Math.floor(((e.clientX - r.left - 4) / Math.max(1, r.width - 8)) * 4)));
+    var targetPg = tabKeys[idx] || 'home';
+    suppressClick = true;
+    setTimeout(function () { suppressClick = false; }, 150);
+    if (targetPg !== curTab) {
+      haptic('light');
+      switchTab(targetPg);
+    } else {
+      lens.style.transform = 'translateX(' + (idx * 100) + '%)';
+    }
+    dock.classList.remove('bulge');
+    void dock.offsetWidth;
+    dock.classList.add('bulge');
+    setTimeout(function () { dock.classList.remove('bulge'); }, 220);
   }
-
-  syncNativeDockVis();
-  try { bridge.setNativeDockTab(curTab || 'home'); } catch (e) {}
-
-  try {
-    var mo = new MutationObserver(scheduleSync);
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-ob-init'] });
-    mo.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['class'] });
-  } catch (e) {}
+  dock.addEventListener('pointerup', function (e) { finishDrag(e, false); });
+  dock.addEventListener('pointercancel', function (e) { finishDrag(e, true); });
 })();

@@ -562,28 +562,66 @@
   }
   .savebar.on{display:flex;animation:none}
 
-  /* 原生 Android 13+ AGSL 液态玻璃底栏接管时隐藏 Web 重复底栏 */
-  html.hs-native-dock .dock-wrap{display:none !important;pointer-events:none !important}
-  /* HyperOS 悬浮毛玻璃胶囊底栏（4 Tabs · 浏览器/降级回退） */
+  /* 紧凑悬浮液态玻璃胶囊底栏（298×55px · 深色无白边 · Chromium WebView 零闪烁硬件折射） */
   .dock-wrap{
     position:fixed;left:0;right:0;bottom:calc(16px + var(--sab, env(safe-area-inset-bottom, 0px)));z-index:80;
     display:flex;justify-content:center;padding:0 28px;pointer-events:none;
-    transform:translate3d(0,0,0);-webkit-transform:translate3d(0,0,0);will-change:transform;
+    transform:translate3d(0,0,0);-webkit-transform:translate3d(0,0,0);
   }
   .dock{
-    pointer-events:auto;display:flex;align-items:center;gap:2px;width:100%;max-width:298px;height:55px;
-    background:var(--pill-bg);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
-    border:1px solid rgba(255,255,255,.06);border-radius:999px;padding:4px;
-    box-shadow:0 14px 36px rgba(0,0,0,.38);
+    pointer-events:auto;display:flex;align-items:center;gap:0;width:100%;max-width:298px;height:55px;
+    background:linear-gradient(180deg, rgba(255,255,255,.46) 0%, rgba(255,255,255,.22) 50%, rgba(240,245,255,.32) 100%);
+    -webkit-backdrop-filter:blur(18px) saturate(180%);
+    backdrop-filter:blur(18px) saturate(180%);
+    backdrop-filter:url(#lg-dock-refract) saturate(145%) contrast(1.04) brightness(1.04);
+    border:1px solid rgba(255,255,255,.72);
+    border-radius:28px;padding:4px;
+    box-shadow:0 14px 34px rgba(15,23,42,.15), 0 3px 10px rgba(15,23,42,.07), inset 0 1px 1px rgba(255,255,255,.85);
+    touch-action:none;user-select:none;
+  }
+  :root[data-theme="dark"] .dock{
+    background:linear-gradient(180deg, rgba(255,255,255,.055) 0%, rgba(20,24,34,.18) 48%, rgba(10,13,20,.30) 100%);
+    border:1px solid rgba(255,255,255,.05);
+    box-shadow:0 16px 38px rgba(0,0,0,.62), 0 4px 12px rgba(0,0,0,.36), inset 0 1px 0.5px rgba(255,255,255,.09), inset 0 -1px 2px rgba(0,0,0,.34);
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]) .dock{
+      background:linear-gradient(180deg, rgba(255,255,255,.055) 0%, rgba(20,24,34,.18) 48%, rgba(10,13,20,.30) 100%);
+      border:1px solid rgba(255,255,255,.05);
+      box-shadow:0 16px 38px rgba(0,0,0,.62), 0 4px 12px rgba(0,0,0,.36), inset 0 1px 0.5px rgba(255,255,255,.09), inset 0 -1px 2px rgba(0,0,0,.34);
+    }
+  }
+  :root[data-motion="off"] .dock{
+    backdrop-filter:blur(18px) saturate(165%);
+    -webkit-backdrop-filter:blur(18px) saturate(165%);
+  }
+  .dock-lens{
+    top:4px;bottom:4px;left:4px;width:calc((100% - 8px) / 4);border-radius:24px;
+    background:rgba(255,255,255,.68);
+    box-shadow:inset 0 1px 1px rgba(255,255,255,.95), 0 2px 8px rgba(15,23,42,.08);
+  }
+  :root[data-theme="dark"] .dock-lens{
+    background:rgba(0,0,0,.38);
+    box-shadow:inset 0 1px 0.8px rgba(255,255,255,.09), inset 0 -1px 1.5px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.18);
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]) .dock-lens{
+      background:rgba(0,0,0,.38);
+      box-shadow:inset 0 1px 0.8px rgba(255,255,255,.09), inset 0 -1px 1.5px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.18);
+    }
   }
   .tab{
-    flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
-    padding:7px 4px;border-radius:999px;border:none;background:transparent;
-    color:var(--sub);font:inherit;font-size:11px;font-weight:700;cursor:pointer;
-    transition:background .18s ease,color .18s ease,transform .12s ease;
+    flex:1;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    padding:0;border-radius:24px;border:none;background:transparent;
+    color:rgba(15,23,42,.82);font:inherit;font-size:10px;font-weight:700;cursor:pointer;
+    transition:color .16s ease,transform .12s ease;
   }
-  .tab svg{width:21px;height:21px;display:block}
-  .tab.on{background:var(--pill-act);color:var(--accent)}
+  :root[data-theme="dark"] .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 4px rgba(0,0,0,.38)}
+  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 4px rgba(0,0,0,.38)}}
+  .tab svg{width:19px;height:19px;display:block}
+  .tab.on{background:transparent;color:#1d74f5}
+  :root[data-theme="dark"] .tab.on{color:#4da6ff}
+  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .tab.on{color:#4da6ff}}
   .tab:active{transform:scale(.94)}
   .diag-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .diag-box{background:var(--card2);border-radius:18px;padding:13px 14px}

@@ -959,6 +959,23 @@
   </div>
 </section>
 
+<!-- Chromium WebView 硬件合成液态玻璃折射滤镜（零闪烁、仅尺寸变化时生成一次贴图） -->
+<svg width="0" height="0" style="position:fixed;width:0;height:0;pointer-events:none" aria-hidden="true">
+  <defs>
+    <filter id="lg-dock-refract" x="0" y="0" width="298" height="55" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="2.0" result="softBg" />
+      <feImage id="lgDockMapImg" x="0" y="0" width="298" height="55" preserveAspectRatio="none" result="dispMap" />
+      <feDisplacementMap in="softBg" in2="dispMap" scale="44" xChannelSelector="R" yChannelSelector="G" result="rRaw" />
+      <feColorMatrix in="rRaw" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="rChan" />
+      <feDisplacementMap in="softBg" in2="dispMap" scale="40" xChannelSelector="R" yChannelSelector="G" result="gRaw" />
+      <feColorMatrix in="gRaw" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="gChan" />
+      <feDisplacementMap in="softBg" in2="dispMap" scale="36" xChannelSelector="R" yChannelSelector="G" result="bRaw" />
+      <feColorMatrix in="bRaw" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="bChan" />
+      <feBlend in="rChan" in2="gChan" mode="screen" result="rg" />
+      <feBlend in="rg" in2="bChan" mode="screen" />
+    </filter>
+  </defs>
+</svg>
 <!-- 悬浮胶囊底栏：主页 / 调试 / 日志 / 设置 -->
 <div class="dock-wrap">
   <nav class="dock" id="mainDock">
