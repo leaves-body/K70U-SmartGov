@@ -781,8 +781,8 @@ is_k70u() {
   esac
   return 1
 }
-# 最低支持线：天玑 8100 (MT6895) / 骁龙 7 Gen 3 (SM7550) / 骁龙 7+ Gen 2 (SM7475) 及以上，
-# 另兼容 Note 13 系列主流平台（SM7435/parrot 骁龙7s Gen2、MT6886 天玑7200-Ultra、MT6789 G99、MT6833 天玑6080）
+# 最低支持线：骁龙 7s Gen 2 (SM7435/parrot) 及以上、天玑 8100 (MT6895) 及以上，
+# 另兼容 Note 13 系列部分联发科平台（MT6886 天玑7200-Ultra、MT6789 Helio G99、MT6833 天玑6080）
 soc_supported() {
   is_k70u && return 0
   _s_mod=$(getprop ro.soc.model 2>/dev/null)
@@ -802,8 +802,8 @@ soc_supported() {
     *TARO*|*CAPE*|*KALAMA*|*PINEAPPLE*|*CLIFFS*|*SUN*|*CANOE*) return 0 ;;
     # 小米自研玄戒：XRING O1 及后续
     *XRING*|*X-RING*) return 0 ;;
-    # 高通次旗舰/中端：7 Gen 3(SM7550/crow)、7+ Gen 2(SM7475/ukee)、7+ Gen 3(SM7675)、Note 13 Pro 5G 7s Gen 2(SM7435/parrot)
-    *SM7550*|*CROW*|*SM7475*|*SM7675*|*UKEE*|*SM7435*|*PARROT*) return 0 ;;
+    # 高通 7s Gen 2 及以上：7s Gen 2(SM7435/parrot)、7s Gen 3(SM7635)、7 Gen 1(SM7450/diwali)、7 Gen 3(SM7550/crow)、7+ Gen 2/3(SM7475/SM7675/ukee)
+    *SM7435*|*PARROT*|*SM7635*|*SM7450*|*DIWALI*|*SM7550*|*CROW*|*SM7475*|*SM7675*|*UKEE*) return 0 ;;
   esac
   return 1
 }
