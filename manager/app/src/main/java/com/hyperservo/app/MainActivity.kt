@@ -13,6 +13,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowInsets
@@ -52,6 +53,7 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private var webView: WebView? = null
+    private var nativeDock: LiquidGlassDockView? = null
     private var splashOverlay: View? = null
     private val splashDismissed = AtomicBoolean(false)
     @Volatile private var curBgColor: Int = Color.parseColor("#F4F6FA")
@@ -194,9 +196,25 @@ class MainActivity : Activity() {
                 isClickable = true
                 isFocusable = true
             }
+            val dockView = LiquidGlassDockView(this, wv) { pg ->
+                wv.post {
+                    wv.evaluateJavascript("if(typeof switchTab==='function')switchTab(${JSONObject.quote(pg)});", null)
+                }
+            }.apply {
+                setDarkTheme(nightNow)
+            }
+            val dockLp = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = Math.round(16f * resources.displayMetrics.density)
+            }
             root.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            root.addView(dockView, dockLp)
             root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             webView = wv
+            nativeDock = dockView
             splashOverlay = overlay
             setContentView(root)
             overlay.postDelayed({ dismissSplashOverlay() }, 1500L)
@@ -212,6 +230,7 @@ class MainActivity : Activity() {
                 }
                 lastInsetTopDp = Math.round(topPx / density)
                 lastInsetBotDp = Math.round(botPx / density)
+                nativeDock?.setBottomInsetPx(botPx)
                 pushInsetsToWeb()
                 insets
             }
@@ -219,6 +238,7 @@ class MainActivity : Activity() {
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                textZoom = 100
                 cacheMode = WebSettings.LOAD_DEFAULT
                 allowFileAccess = true
                 allowContentAccess = false
@@ -640,6 +660,7 @@ class MainActivity : Activity() {
                 window.decorView.setBackgroundColor(bg)
             }
             webView?.setBackgroundColor(bg)
+            nativeDock?.setDarkTheme(dark)
             window.statusBarColor = Color.TRANSPARENT
             window.navigationBarColor = Color.TRANSPARENT
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -703,6 +724,7 @@ class MainActivity : Activity() {
             try { w.destroy() } catch (_: Throwable) {}
         }
         webView = null
+        nativeDock = null
         splashOverlay = null
         super.onDestroy()
     }
@@ -840,6 +862,29 @@ class MainActivity : Activity() {
         fun setThemeBar(dark: Boolean) {
             if (!isTrustedPage) return
             webView?.post { applySystemBars(dark) }
+        }
+
+        @JavascriptInterface
+        fun hasNativeDock(): Boolean {
+            return isTrustedPage && nativeDock != null
+        }
+
+        @JavascriptInterface
+        fun setNativeDockTab(pg: String) {
+            if (!isTrustedPage) return
+            runOnUiThread { nativeDock?.setActiveTabByKey(pg, true) }
+        }
+
+        @JavascriptInterface
+        fun setNativeDockVisible(visible: Boolean) {
+            if (!isTrustedPage) return
+            runOnUiThread { nativeDock?.setDockVisible(visible) }
+        }
+
+        @JavascriptInterface
+        fun setNativeDockLabels(l0: String, l1: String, l2: String, l3: String) {
+            if (!isTrustedPage) return
+            runOnUiThread { nativeDock?.setTabLabels(l0, l1, l2, l3) }
         }
 
         @JavascriptInterface

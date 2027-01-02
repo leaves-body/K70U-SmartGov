@@ -11,7 +11,11 @@ window.sgClusterLabel = function (c, idx, total, verbose) {
   var suffix = cores > 0 ? ('×' + cores) : '';
   var base = '';
   if (total === 2) {
-    base = idx === 0 ? (verbose ? '能效/性能簇' : '性能簇') : '超大核';
+    var _c0Hw = Number(window._sgHwMax && window._sgHwMax.lit) || Math.round((Number(c && c.hw_max) || 0) / 1000);
+    var _allBig2 = _c0Hw >= 2600;
+    base = idx === 0
+      ? (_allBig2 ? (verbose ? '能效/性能簇' : '性能簇') : (verbose ? '能效小核簇' : '小核'))
+      : (_allBig2 ? '超大核' : '大核');
   } else if (total === 3) {
     base = idx === 0 ? (verbose ? '能效小核簇' : '小核') : (idx === 1 ? (verbose ? '大核簇' : '中核') : '超大核');
   } else if (total === 4) {
@@ -68,8 +72,9 @@ window.sgApplyHwCaps = function (d) {
     var eBig = document.getElementById('devBigLbl');
     var eMid = document.getElementById('devMidLbl');
     var eLit = document.getElementById('devLitLbl');
-    if (eLit) eLit.textContent = (cls.length === 2 ? '能效/性能簇' : '能效/小核簇') + fmtG(cls[0]);
-    if (eBig) eBig.textContent = '超大核簇' + fmtG(cls[cls.length - 1]);
+    var _is2AllBig = cls.length === 2 && (Number(cls[0].hw_max) || 0) >= 2600000;
+    if (eLit) eLit.textContent = (_is2AllBig ? '能效/性能簇' : '能效/小核簇') + fmtG(cls[0]);
+    if (eBig) eBig.textContent = (cls.length === 2 && !_is2AllBig ? '性能大核簇' : '超大核簇') + fmtG(cls[cls.length - 1]);
     var midRow = eMid && eMid.closest ? eMid.closest('.dev-param') : null;
     if (cls.length === 2) {
       if (midRow) midRow.style.display = 'none';
@@ -644,6 +649,7 @@ function switchTab(pg) {
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) { b.classList.toggle('on', b.dataset.pg === pg); });
   var lens = document.getElementById('dockLens');
   if (lens) lens.style.transform = 'translateX(' + ((_TAB_IDX[pg] || 0) * 100) + '%)';
+  try { if (bridge && typeof bridge.setNativeDockTab === 'function') bridge.setNativeDockTab(pg); } catch (e) {}
   Array.prototype.forEach.call(document.querySelectorAll('.page'), function (p) { p.classList.toggle('on', p.id === 'pg-' + pg); });
   document.getElementById('pgTitle').textContent = PAGE_META[pg][0];
   document.getElementById('pgSub').textContent = PAGE_META[pg][1];
@@ -892,4 +898,43 @@ window.watchLastApply = watchLastApply;
     arrow.style.left = Math.round(arrowLeft) + 'px';
     requestAnimationFrame(function () { box.classList.add('on'); });
   };
+})();
+
+
+/* 原生 Android 13+ AGSL 液态玻璃底栏桥接与遮罩自动避让 */
+(function initNativeLiquidGlassDock() {
+  var hasNative = false;
+  try {
+    hasNative = !!(bridge && typeof bridge.hasNativeDock === 'function' && bridge.hasNativeDock());
+  } catch (e) { hasNative = false; }
+  if (!hasNative) return;
+  document.documentElement.classList.add('hs-native-dock');
+
+  var OVERLAY_SEL = '#sgTimeSheet.on, #sgTimeMask.on, .picker-mask.on, .ios-mask.on, .hpop-mask.on, #devOverlay.on, #sgDrawerPanel.on, #sgDrawerMask.on, #xdSubPage.on, #bgSubPage.on, #donateSubPage.on';
+  var lastVisible = null;
+  var rafId = 0;
+
+  function syncNativeDockVis() {
+    rafId = 0;
+    var obLocked = document.body.classList.contains('ob-locked') || document.documentElement.getAttribute('data-ob-init') === '1';
+    var hasOverlay = !!document.querySelector(OVERLAY_SEL);
+    var show = !(obLocked || hasOverlay);
+    if (show !== lastVisible) {
+      lastVisible = show;
+      try { bridge.setNativeDockVisible(show); } catch (e) {}
+    }
+  }
+
+  function scheduleSync() {
+    if (!rafId) rafId = requestAnimationFrame(syncNativeDockVis);
+  }
+
+  syncNativeDockVis();
+  try { bridge.setNativeDockTab(curTab || 'home'); } catch (e) {}
+
+  try {
+    var mo = new MutationObserver(scheduleSync);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-ob-init'] });
+    mo.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['class'] });
+  } catch (e) {}
 })();

@@ -166,15 +166,15 @@
   }
   .hq-btn:active{transform:scale(.95)}
 
-  .tri-tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+  .tri-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-bottom:12px}
   .mini-tile{
-    background:var(--card);border-radius:20px;padding:13px 12px;
+    background:var(--card);border-radius:19px;padding:12px 10px;
     box-shadow:var(--shadow);border:1px solid var(--line);
-    display:flex;flex-direction:column;justify-content:space-between;min-height:86px;
+    display:flex;flex-direction:column;justify-content:space-between;min-height:90px;min-width:0;
   }
-  .mini-tile .lb{font-size:11px;color:var(--sub);font-weight:650}
-  .mini-tile .val{font-size:17px;font-weight:800;line-height:1.2;margin-top:4px;letter-spacing:-.3px;font-variant-numeric:tabular-nums}
-  .mini-tile .sub{font-size:10.5px;color:var(--sub);margin-top:3px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mini-tile .lb{font-size:11px;color:var(--sub);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mini-tile .val{font-size:clamp(15px,4.2vw,18px);font-weight:800;line-height:1.2;margin:5px 0;letter-spacing:-.3px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .mini-tile .sub{font-size:10.5px;color:var(--sub);margin-top:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .mini-tile.tap{cursor:pointer;transition:transform .14s ease,border-color .18s ease}
   .mini-tile.tap:active{transform:scale(.96)}
   .mini-tile .lb-row{display:flex;align-items:center;justify-content:space-between;gap:4px}
@@ -238,9 +238,9 @@
     display:flex;align-items:center;gap:12px;background:var(--card2);border-radius:16px;padding:10px 12px;
   }
   .gpu-strip .tx{flex:1;min-width:0}
-  .gpu-strip .tx-hd{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;margin-bottom:5px}
-  .gpu-strip .tx-hd b{font-weight:750;white-space:nowrap;flex-shrink:0}
-  .gpu-strip .tx-hd span{font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+  .gpu-strip .tx-hd{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 8px;font-size:12px;margin-bottom:6px}
+  .gpu-strip .tx-hd b{font-weight:750;white-space:nowrap}
+  .gpu-strip .tx-hd span{font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap}
 
   .quick-links{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
   .qlink{
@@ -562,17 +562,19 @@
   }
   .savebar.on{display:flex;animation:none}
 
-  /* HyperOS 悬浮毛玻璃胶囊底栏（4 Tabs） */
+  /* 原生 Android 13+ AGSL 液态玻璃底栏接管时隐藏 Web 重复底栏 */
+  html.hs-native-dock .dock-wrap{display:none !important;pointer-events:none !important}
+  /* HyperOS 悬浮毛玻璃胶囊底栏（4 Tabs · 浏览器/降级回退） */
   .dock-wrap{
     position:fixed;left:0;right:0;bottom:calc(16px + var(--sab, env(safe-area-inset-bottom, 0px)));z-index:80;
-    display:flex;justify-content:center;padding:0 18px;pointer-events:none;
+    display:flex;justify-content:center;padding:0 28px;pointer-events:none;
     transform:translate3d(0,0,0);-webkit-transform:translate3d(0,0,0);will-change:transform;
   }
   .dock{
-    pointer-events:auto;display:flex;align-items:center;gap:4px;width:100%;max-width:420px;
+    pointer-events:auto;display:flex;align-items:center;gap:2px;width:100%;max-width:298px;height:55px;
     background:var(--pill-bg);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
-    border:1px solid var(--line);border-radius:999px;padding:6px;
-    box-shadow:0 10px 30px rgba(15,23,42,.12);
+    border:1px solid rgba(255,255,255,.06);border-radius:999px;padding:4px;
+    box-shadow:0 14px 36px rgba(0,0,0,.38);
   }
   .tab{
     flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
