@@ -73,6 +73,119 @@ window.__sgSyncPsTierUI = function (isPowersave, isUltra) {
   if (pBtn) pBtn.textContent = (isPowersave && isUltra) ? '极省' : '省电';
 };
 
+
+window.__sgPerfQuickThermActive = false;
+window.__sgPerfQuickDangerPending = false;
+window.__sgSyncPerfThermUI = function (isPerf) {
+  var devOn = (typeof cfgMap !== 'undefined' && cfgMap && cfgMap.DEV_MODE === '1');
+  var thermEn = (typeof cfgMap !== 'undefined' && cfgMap && cfgMap.DEV_THERM_ENABLE === '1');
+  var curKey = 'default';
+  if (devOn && thermEn && typeof devDetectThermKey === 'function' && typeof cfgMap !== 'undefined') {
+    var gi = function (k, d) { var v = parseInt(cfgMap[k], 10); return isNaN(v) ? d : v; };
+    var dk = devDetectThermKey(
+      gi('THERMAL_GUARD_C', 78), gi('HARD_THERMAL_C', 85), gi('HARD_THERMAL_GAME_C', 90),
+      gi('GAME_BATT_SUSTAIN_C', 45), gi('CHG_THERMAL_C', 45), gi('CHG_THERMAL_GAME_C', 50)
+    );
+    curKey = (typeof DEV_THERM_PRESETS !== 'undefined' && DEV_THERM_PRESETS[dk]) ? dk : 'pro';
+  }
+  var pInfo = (typeof DEV_THERM_PRESETS !== 'undefined' && DEV_THERM_PRESETS[curKey]) || null;
+  var wallTxt = (!devOn || !thermEn)
+    ? '原厂温控优先'
+    : (pInfo ? (pInfo.tg + '/' + pInfo.ht + '/' + pInfo.hg + '°C · 已接管') : '开发者温控已接管');
+  var descTxt = (!devOn || !thermEn)
+    ? '关闭温控接管，完全遵循系统出厂温控策略'
+    : (pInfo ? (pInfo.desc + '（保留 100°C 防烧兜底）') : '按开发者自定义温度墙接管温控');
+
+  ['dbg', 'modal'].forEach(function (pf) {
+    var wrap = document.getElementById(pf + 'PerfThermSubWrap');
+    if (wrap) wrap.classList.toggle('open', !!isPerf);
+    var box = document.getElementById(pf + 'TqBox');
+    var locked = document.getElementById(pf + 'TqLocked');
+    if (box) box.style.display = devOn ? '' : 'none';
+    if (locked) locked.style.display = devOn ? 'none' : 'flex';
+    var badge = document.getElementById(pf + 'TqBadge');
+    if (badge) {
+      badge.textContent = wallTxt;
+      badge.className = 'tq-badge' + ((devOn && thermEn) ? (curKey === 'danger' ? ' danger' : ' active') : '');
+    }
+    var desc = document.getElementById(pf + 'TqDesc');
+    if (desc) desc.textContent = descTxt;
+    var cf = document.getElementById(pf + 'TqDangerConfirm');
+    if (cf) cf.classList.toggle('show', !!(devOn && isPerf && window.__sgPerfQuickDangerPending));
+    if (wrap) {
+      Array.prototype.forEach.call(wrap.querySelectorAll('.tq-chip'), function (btn) {
+        var tk = btn.dataset.tk;
+        var active = (!thermEn && tk === 'default') || (thermEn && tk === curKey);
+        btn.className = 'tq-chip' + (active ? (' on' + (tk === 'default' ? ' def' : (tk === 'danger' ? ' dng' : ''))) : '');
+      });
+    }
+  });
+};
+
+window.setPerfQuickTherm = function (key) {
+  if (typeof guardModWrite === 'function' && guardModWrite()) return;
+  if (typeof opBusy !== 'undefined' && opBusy) { toast('操作进行中，请稍候', 'warn'); return; }
+  if (!cfgMap || cfgMap.DEV_MODE !== '1') { toast('请先开启开发者模式', 'warn'); return; }
+  if (key === 'danger') {
+    var alreadyDanger = (cfgMap.DEV_THERM_ENABLE === '1' && typeof devDetectThermKey === 'function' &&
+      devDetectThermKey(parseInt(cfgMap.THERMAL_GUARD_C,10), parseInt(cfgMap.HARD_THERMAL_C,10), parseInt(cfgMap.HARD_THERMAL_GAME_C,10),
+        parseInt(cfgMap.GAME_BATT_SUSTAIN_C,10), parseInt(cfgMap.CHG_THERMAL_C,10), parseInt(cfgMap.CHG_THERMAL_GAME_C,10)) === 'danger');
+    if (!alreadyDanger) {
+      window.__sgPerfQuickDangerPending = true;
+      window.__sgSyncPerfThermUI(true);
+      haptic('light');
+      return;
+    }
+  }
+  window.__sgPerfQuickDangerPending = false;
+  window.__sgApplyPerfQuickTherm(key);
+};
+
+window.confirmPerfQuickDanger = function () {
+  window.__sgPerfQuickDangerPending = false;
+  window.__sgApplyPerfQuickTherm('danger');
+};
+
+window.__sgApplyPerfQuickTherm = function (key) {
+  var p = (typeof DEV_THERM_PRESETS !== 'undefined' && DEV_THERM_PRESETS[key]) || null;
+  if (!p) return;
+  var enable = (key !== 'default') ? '1' : '0';
+  var payload = {
+    DEV_THERM_ENABLE: enable,
+    THERMAL_GUARD_C: String(p.tg),
+    HARD_THERMAL_C: String(p.ht),
+    HARD_THERMAL_GAME_C: String(p.hg),
+    GAME_BATT_SUSTAIN_C: String(p.bs),
+    CHG_THERMAL_C: String(p.ct),
+    CHG_THERMAL_GAME_C: String(p.cg),
+    GAME_SUSTAIN_ENABLE: String(p.sus)
+  };
+  haptic('medium');
+  if (typeof devWriteBatch === 'function') {
+    var okMsg = enable === '1' ? ('温控已切换：' + p.tag + ' (' + p.tg + '/' + p.ht + '/' + p.hg + '°C)') : '已还原原厂温控优先';
+    devWriteBatch(payload, okMsg, {
+      loadingMsg: enable === '1' ? ('正在切换温控：' + p.tag + '…') : '正在还原原厂温控…'
+    }).then(function (ok) {
+      if (ok) {
+        window.__sgPerfQuickThermActive = (enable === '1');
+        if (typeof devSyncFromCfg === 'function') devSyncFromCfg();
+        window.__sgSyncPerfThermUI(lastActiveMode === 'performance');
+      }
+    });
+  }
+};
+
+window.jumpToDevModeFromTherm = function () {
+  haptic('light');
+  var m = document.getElementById('profModalMask');
+  if (m) m.classList.remove('on');
+  if (typeof switchTab === 'function') switchTab('settings');
+  setTimeout(function () {
+    var el = document.getElementById('swDevMode');
+    if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, 180);
+};
+
 window.setPowersaveUltra = function (v) {
   if (typeof guardModWrite === 'function' && guardModWrite()) return;
   if (opBusy) { toast('操作进行中，请稍候', 'warn'); return; }
@@ -237,6 +350,7 @@ function loadStatus(force) {
     var _isUltraPs = (prof === 'powersave' && Number(d.powersave_ultra) === 1);
     document.getElementById('tileProf').textContent = _isUltraPs ? '极省' : profCn(prof);
     if (typeof window.__sgSyncPsTierUI === 'function') window.__sgSyncPsTierUI((d.locked === 'powersave') || (prof === 'powersave' && locked), Number(d.powersave_ultra) === 1);
+    if (typeof window.__sgSyncPerfThermUI === 'function') window.__sgSyncPerfThermUI(d.locked === 'performance');
     var _rsnMap = {
       burst: '突发高负载升档',
       dyn_idle: '日常轻载 · 动态省电',
@@ -447,6 +561,7 @@ function applyLocalProfileUI(p) {
   if (lBadge) lBadge.textContent = locked ? (_uPs ? '已锁定 · 极省' : '已锁定') : '自动';
   if (iSrc) iSrc.textContent = (locked ? ('已锁定 ' + (_uPs ? '极致省电' : profCn(p))) : '场景守护（自动）') + ' · 前台 ' + (lastFgPkg || '无');
   if (typeof window.__sgSyncPsTierUI === 'function') window.__sgSyncPsTierUI(p === 'powersave', window.__sgPsUltra === 1);
+  if (typeof window.__sgSyncPerfThermUI === 'function') window.__sgSyncPerfThermUI(p === 'performance');
   ['auto', 'balanced', 'powersave', 'performance'].forEach(function (k) {
     var el = document.getElementById('p_' + k);
     if (el) el.classList.toggle('on', lastActiveMode === k);
@@ -460,6 +575,7 @@ function setProfile(p) {
   if (opBusy) { toast('操作进行中，请稍候', 'warn'); return; }
   haptic('medium');
   opBusy = true;
+  var prevMode = lastActiveMode;
   statusEpoch++;
   toastLoading('正在切换至 ' + profCn(p) + '…');
   exec(CTL + p, { timeout: 25000, priority: 'high', tag: 'profile' }).then(function (r) {
@@ -467,8 +583,20 @@ function setProfile(p) {
     if (!execOk(r)) {
       toast('切换失败：' + execErrMsg(r), 'err');
     } else {
+      var needRestoreTherm = (prevMode === 'performance' && p !== 'performance' && window.__sgPerfQuickThermActive && cfgMap && cfgMap.DEV_MODE === '1' && cfgMap.DEV_THERM_ENABLE === '1');
       applyLocalProfileUI(p);
-      toast('已切换到 ' + profCn(p), 'ok');
+      if (needRestoreTherm && typeof devWriteBatch === 'function') {
+        window.__sgPerfQuickThermActive = false;
+        window.__sgPerfQuickDangerPending = false;
+        devWriteBatch({ DEV_THERM_ENABLE: '0' }, '已切换到 ' + profCn(p) + '，并自动还原原厂温控', {
+          loadingMsg: '已切换到 ' + profCn(p) + '，正在还原原厂温控…'
+        }).then(function () {
+          if (typeof devSyncFromCfg === 'function') devSyncFromCfg();
+          if (typeof window.__sgSyncPerfThermUI === 'function') window.__sgSyncPerfThermUI(false);
+        });
+      } else {
+        toast('已切换到 ' + profCn(p), 'ok');
+      }
     }
     loadStatus(true);
   }).catch(function (e) {
@@ -1737,6 +1865,8 @@ document.getElementById('tileProfBtn').onclick = function () {
   Array.prototype.forEach.call(document.querySelectorAll('#profModalList .prof-opt'), function (el) {
     el.classList.toggle('on', el.dataset.prof === lastActiveMode);
   });
+  window.__sgPerfQuickDangerPending = false;
+  if (typeof window.__sgSyncPerfThermUI === 'function') window.__sgSyncPerfThermUI(lastActiveMode === 'performance');
   document.getElementById('profModalMask').classList.add('on');
 };
 document.getElementById('bProfClose').onclick = function () {
@@ -1748,11 +1878,11 @@ document.getElementById('profModalMask').onclick = function (e) {
 Array.prototype.forEach.call(document.querySelectorAll('#profModalList .prof-opt'), function (el) {
   el.onclick = function () {
     var prof = this.dataset.prof;
-    if (prof !== 'powersave') {
+    if (prof !== 'powersave' && prof !== 'performance') {
       document.getElementById('profModalMask').classList.remove('on');
     } else {
       Array.prototype.forEach.call(document.querySelectorAll('#profModalList .prof-opt'), function (o) {
-        o.classList.toggle('on', o.dataset.prof === 'powersave');
+        o.classList.toggle('on', o.dataset.prof === prof);
       });
     }
     setProfile(prof);

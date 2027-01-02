@@ -174,6 +174,30 @@
         <button type="button" id="psUltraBtn" onclick="setPowersaveUltra(1)">极致 · 60Hz</button>
       </div>
     </div>
+    <div class="perf-therm-wrap" id="dbgPerfThermSubWrap" onclick="event.stopPropagation()">
+      <div class="tq-box" id="dbgTqBox">
+        <div class="tq-hd">
+          <span class="tq-title">🔥 温控预设快捷切换</span>
+          <span class="tq-badge" id="dbgTqBadge">原厂温控优先</span>
+        </div>
+        <div class="tq-grid">
+          <button type="button" class="tq-chip on def" data-tk="default" onclick="setPerfQuickTherm('default')">原厂默认</button>
+          <button type="button" class="tq-chip" data-tk="cool" onclick="setPerfQuickTherm('cool')">清爽酷凉</button>
+          <button type="button" class="tq-chip" data-tk="pro" onclick="setPerfQuickTherm('pro')">深度定制</button>
+          <button type="button" class="tq-chip" data-tk="extreme" onclick="setPerfQuickTherm('extreme')">极致性能</button>
+          <button type="button" class="tq-chip" data-tk="danger" onclick="setPerfQuickTherm('danger')">丧心病狂</button>
+        </div>
+        <div class="tq-desc" id="dbgTqDesc">关闭温控接管，完全遵循系统出厂温控策略</div>
+        <div class="tq-confirm" id="dbgTqDangerConfirm">
+          <span>丧心病狂将解除主动温控与稳帧限制，强烈建议配背夹</span>
+          <button type="button" onclick="confirmPerfQuickDanger()">确认启用</button>
+        </div>
+      </div>
+      <div class="tq-locked" id="dbgTqLocked" style="display:none">
+        <span>开启「开发者模式」后可在此快捷切换温控</span>
+        <button type="button" onclick="jumpToDevModeFromTherm()">去开启</button>
+      </div>
+    </div>
   </div>
   <div class="card">
     <div class="card-hd">
@@ -578,6 +602,30 @@
         <div class="tx"><b>性能模式</b><span>释放大核与 GPU 性能，仍遵循原厂温控</span></div>
         <svg class="chk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
       </div>
+    <div class="perf-therm-wrap" id="modalPerfThermSubWrap" onclick="event.stopPropagation()">
+      <div class="tq-box" id="modalTqBox">
+        <div class="tq-hd">
+          <span class="tq-title">🔥 温控预设快捷切换</span>
+          <span class="tq-badge" id="modalTqBadge">原厂温控优先</span>
+        </div>
+        <div class="tq-grid">
+          <button type="button" class="tq-chip on def" data-tk="default" onclick="setPerfQuickTherm('default')">原厂默认</button>
+          <button type="button" class="tq-chip" data-tk="cool" onclick="setPerfQuickTherm('cool')">清爽酷凉</button>
+          <button type="button" class="tq-chip" data-tk="pro" onclick="setPerfQuickTherm('pro')">深度定制</button>
+          <button type="button" class="tq-chip" data-tk="extreme" onclick="setPerfQuickTherm('extreme')">极致性能</button>
+          <button type="button" class="tq-chip" data-tk="danger" onclick="setPerfQuickTherm('danger')">丧心病狂</button>
+        </div>
+        <div class="tq-desc" id="modalTqDesc">关闭温控接管，完全遵循系统出厂温控策略</div>
+        <div class="tq-confirm" id="modalTqDangerConfirm">
+          <span>丧心病狂将解除主动温控与稳帧限制，强烈建议配背夹</span>
+          <button type="button" onclick="confirmPerfQuickDanger()">确认启用</button>
+        </div>
+      </div>
+      <div class="tq-locked" id="modalTqLocked" style="display:none">
+        <span>开启「开发者模式」后可在此快捷切换温控</span>
+        <button type="button" onclick="jumpToDevModeFromTherm()">去开启</button>
+      </div>
+    </div>
     </div>
   </div>
 </div>

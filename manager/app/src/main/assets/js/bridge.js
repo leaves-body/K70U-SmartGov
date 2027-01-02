@@ -993,7 +993,7 @@ window.watchLastApply = watchLastApply;
 
   var lastLensW = 0;
   function slotWidth() {
-    var cw = dock.clientWidth || 298;
+    var cw = dock.clientWidth || 326;
     var w = Math.max(1, (cw - PAD * 2) / 4);
     if (w !== lastLensW) { lastLensW = w; lens.style.width = w.toFixed(2) + 'px'; }
     return w;

@@ -304,6 +304,7 @@ function devSyncFromCfg() {
   swSet('swDevMode', devSt.enabled);
   var ent = document.getElementById('bEnterDevMode');
   if (ent) ent.style.display = devSt.enabled ? 'flex' : 'none';
+  if (typeof window.__sgSyncPerfThermUI === 'function' && typeof lastActiveMode !== 'undefined') window.__sgSyncPerfThermUI(lastActiveMode === 'performance');
 
   swSet('swDevThermEn', cfgMap.DEV_THERM_ENABLE === '1');
   swSet('swDevCpuEn', cfgMap.DEV_CPU_ENABLE === '1');

@@ -565,18 +565,18 @@
   /* 紧凑悬浮液态玻璃胶囊底栏（298×55px · 深色无白边 · 1.22x 无色水滴透镜 · 零文字闪烁） */
   .dock-wrap{
     position:fixed;left:0;right:0;bottom:calc(16px + var(--sab, env(safe-area-inset-bottom, 0px)));z-index:80;
-    display:flex;justify-content:center;padding:0 28px;pointer-events:none;
+    display:flex;justify-content:center;padding:0 22px;pointer-events:none;
     transform:translate3d(0,0,0);-webkit-transform:translate3d(0,0,0);
   }
   .dock{
     pointer-events:auto;position:relative;overflow:visible;
-    display:flex;align-items:center;gap:0;width:100%;max-width:298px;height:55px;
+    display:flex;align-items:center;gap:0;width:100%;max-width:326px;height:60px;
     background:linear-gradient(180deg, rgba(255,255,255,.26) 0%, rgba(255,255,255,.11) 52%, rgba(245,247,252,.18) 100%);
     -webkit-backdrop-filter:blur(8px) saturate(170%);
     backdrop-filter:blur(8px) saturate(170%);
     backdrop-filter:url(#lg-dock-refract) saturate(148%) contrast(1.04) brightness(1.03);
     border:1px solid rgba(255,255,255,.68);
-    border-radius:28px;padding:4px;
+    border-radius:30px;padding:4px;
     box-shadow:0 12px 30px rgba(15,23,42,.13), 0 2px 8px rgba(15,23,42,.06), inset 0 1.2px 1px rgba(255,255,255,.88), inset 0 -1px 1.5px rgba(15,23,42,.05);
     touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
   }
@@ -640,7 +640,7 @@
   /* 关键修复：常驻独立 GPU 合成层 + 去掉 :active 缩放打架，彻底消除 WebView 文字闪一下 */
   .dock .tab{
     position:relative;z-index:2;flex:1;height:100%;
-    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;
     padding:0;border-radius:24px;border:none;background:transparent;
     color:rgba(15,23,42,.82);font:inherit;font-size:10px;font-weight:700;cursor:pointer;
     transform:translate3d(0,0,0) scale(1);-webkit-transform:translate3d(0,0,0) scale(1);
@@ -650,7 +650,7 @@
   }
   :root[data-theme="dark"] .dock .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 3px rgba(0,0,0,.34)}
   @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .dock .tab{color:rgba(255,255,255,.88);text-shadow:0 1px 3px rgba(0,0,0,.34)}}
-  .dock .tab svg{width:19px;height:19px;display:block;pointer-events:none}
+  .dock .tab svg{width:21px;height:21px;display:block;pointer-events:none}
   .dock .tab.on,.dock .tab.under-lens{background:transparent;color:#1d74f5}
   :root[data-theme="dark"] .dock .tab.on,:root[data-theme="dark"] .dock .tab.under-lens{color:#4da6ff}
   @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .dock .tab.on,:root:not([data-theme="light"]) .dock .tab.under-lens{color:#4da6ff}}
@@ -2508,3 +2508,62 @@ html[data-theme="dark"] .sg-lang-card{background:rgba(28,31,38,.92);border-color
 
 .conflict-banner .cb-close{flex:0 0 auto;border:0;background:rgba(180,83,9,.12);color:#b45309;font-size:11px;font-weight:700;padding:5px 9px;border-radius:10px;cursor:pointer;white-space:nowrap;align-self:center}
 [data-theme="dark"] .conflict-banner .cb-close{background:rgba(251,191,36,.16);color:#fbbf24}
+
+
+/* ================= Performance Mode Quick Thermal Switcher ================= */
+.perf-therm-wrap{
+  overflow:hidden;max-height:0;opacity:0;margin-top:0;
+  transition:max-height .24s cubic-bezier(.22,1,.36,1),opacity .2s ease,margin .2s ease;
+}
+.perf-therm-wrap.open{max-height:240px;opacity:1;margin-top:8px}
+#profModalList .perf-therm-wrap.open{margin-top:2px;margin-bottom:4px}
+.tq-box{
+  background:var(--card2);border:1px solid var(--line);border-radius:16px;
+  padding:10px 10px 11px;
+}
+.tq-hd{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-bottom:8px;padding:0 2px;
+}
+.tq-title{font-size:11.5px;font-weight:800;color:var(--fg);display:inline-flex;align-items:center;gap:5px}
+.tq-badge{
+  font-size:10.5px;font-weight:750;padding:2px 7px;border-radius:999px;
+  background:var(--card);color:var(--sub);border:1px solid var(--line);
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.tq-badge.active{background:rgba(217,119,6,.13);color:var(--warn);border-color:rgba(217,119,6,.28)}
+.tq-badge.danger{background:rgba(220,38,38,.13);color:#dc2626;border-color:rgba(220,38,38,.30)}
+.tq-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+.tq-chip{
+  appearance:none;-webkit-appearance:none;border:1px solid transparent;
+  background:var(--card);color:var(--sub);border-radius:11px;
+  padding:7px 2px;font:inherit;font-size:11px;font-weight:750;
+  text-align:center;cursor:pointer;white-space:nowrap;
+  transition:background .14s ease,color .14s ease,transform .12s ease,box-shadow .14s ease;
+}
+.tq-chip:active{transform:scale(.95)}
+.tq-chip.on{background:var(--warn);color:#fff;box-shadow:0 4px 12px rgba(217,119,6,.26)}
+.tq-chip.on.def{background:var(--accent);box-shadow:0 4px 12px rgba(59,109,246,.24)}
+.tq-chip.on.dng{background:#dc2626;box-shadow:0 4px 12px rgba(220,38,38,.28)}
+.tq-desc{font-size:11px;color:var(--sub);font-weight:600;margin-top:8px;padding:0 2px;line-height:1.4}
+.tq-confirm{
+  display:none;margin-top:8px;padding:8px 10px;border-radius:12px;
+  background:rgba(220,38,38,.11);border:1px solid rgba(220,38,38,.26);
+  align-items:center;justify-content:space-between;gap:8px;
+}
+.tq-confirm.show{display:flex}
+.tq-confirm span{font-size:11px;color:#dc2626;font-weight:700;line-height:1.35}
+.tq-confirm button{
+  flex:none;border:none;border-radius:9px;padding:5px 10px;
+  background:#dc2626;color:#fff;font:inherit;font-size:11px;font-weight:800;cursor:pointer;
+}
+.tq-locked{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:9px 11px;border-radius:14px;background:var(--card2);
+  border:1px dashed var(--line);font-size:11.5px;color:var(--sub);font-weight:650;
+}
+.tq-locked button{
+  flex:none;border:none;border-radius:9px;padding:5px 10px;
+  background:var(--accent-soft);color:var(--accent);
+  font:inherit;font-size:11px;font-weight:800;cursor:pointer;
+}
