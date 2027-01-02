@@ -44,7 +44,7 @@ if [ "$SOC_OK" = "1" ] || [ "$IS_K70U" = "1" ]; then
   SOC_OK=1
 else
   case "$SOC_UP" in
-    *MT6895*|*MT6897*|*MT6899*|*MT6983*|*MT6985*|*MT6989*|*MT699[0-9]*|*MT7[0-9][0-9][0-9]*|    *SM8450*|*SM8475*|*SM8550*|*SM8635*|*SM8650*|*SM8735*|*SM8750*|*SM8[89][0-9][0-9]*|*SM9[0-9][0-9][0-9]*|    *TARO*|*CAPE*|*KALAMA*|*PINEAPPLE*|*CLIFFS*|*SUN*|*CANOE*|*SM7475*|*SM7675*|*UKEE*|*XRING*|*X-RING*) SOC_OK=1 ;;
+    *MT6895*|*MT6896*|*MT6897*|*MT6899*|*MT6983*|*MT6985*|*MT6989*|*MT699[0-9]*|    *SM8450*|*SM8475*|*SM8550*|*SM8635*|*SM8650*|*SM8735*|*SM8750*|*SM8[89][0-9][0-9]*|*SM9[0-9][0-9][0-9]*|    *TARO*|*CAPE*|*KALAMA*|*PINEAPPLE*|*CLIFFS*|*SUN*|*CANOE*|*SM7550*|*CROW*|*SM7475*|*SM7675*|*UKEE*|*XRING*|*X-RING*) SOC_OK=1 ;;
   esac
 fi
 
@@ -56,7 +56,9 @@ if [ "$HIT" = "1" ] && [ "$SOC_OK" = "1" ]; then
   fi
 elif [ "$HIT" = "1" ] && [ "$SOC_OK" = "0" ]; then
   ui_print " ! 当前芯片平台 (${PLAT:-unknown}) 低于最低支持线"
-  ui_print "   最低支持: 天玑 8100 (Note 11T Pro) / 骁龙 7+ Gen 2 / 骁龙 8 Gen 1 及以上"
+  ui_print "   芯片型号: ${SOC_UP:-unknown}"
+  ui_print "   最低支持: 天玑 8100 (Note 11T Pro) 及以上"
+  ui_print "             骁龙 7 Gen 3 / 7+ Gen 2 及以上同级芯片"
   ui_print "------------------------------------------"
   abort " ! 芯片平台过低，已中止安装"
 else
