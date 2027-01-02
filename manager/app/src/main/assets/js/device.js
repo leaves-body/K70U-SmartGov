@@ -130,6 +130,7 @@
     'garnet': 'Redmi Note 13 Pro',
     'gold': 'Redmi Note 13',
     'sapphire': 'Redmi Note 13 4G',
+    'sapphiren': 'Redmi Note 13 4G',
     'marble': 'Redmi Note 12 Turbo',
     '23049rad8c': 'Redmi Note 12 Turbo',
     'pearl': 'Redmi Note 12T Pro',
@@ -194,7 +195,7 @@
     if (/SM8975/.test(up)) return '骁龙 8 Elite Gen 6 Pro';
     if (/SM8950/.test(up)) return '骁龙 8 Elite Gen 6';
     if (/SM8850|CANOE/.test(up)) return '骁龙 8 Elite Gen 5';
-    if (/SM8750|SUN/.test(up)) return '骁龙 8 至尊版';
+    if (/SM8750|\bSUN\b/.test(up)) return '骁龙 8 至尊版';
     if (/SM8735/.test(up)) return '骁龙 8s Gen 4';
     if (/SM8650|PINEAPPLE/.test(up)) return '骁龙 8 Gen 3';
     if (/SM8635|CLIFFS/.test(up)) return '骁龙 8s Gen 3';
@@ -204,12 +205,14 @@
     if (/SM8350|LAHAINA/.test(up)) return '骁龙 888';
     if (/SM8250|KONA/.test(up)) return '骁龙 870 / 865';
     if (/SM7675/.test(up)) return '骁龙 7+ Gen 3';
-    if (/SM7475/.test(up)) return '骁龙 7+ Gen 2';
+    if (/SM7475|UKEE/.test(up)) return '骁龙 7+ Gen 2';
     if (/SM7550|CROW/.test(up)) return '骁龙 7 Gen 3';
+    if (/SM7450|DIWALI/.test(up)) return '骁龙 7 Gen 1';
     if (/SM7635|VOLCANO/.test(up)) return '骁龙 7s Gen 3';
-    if (/SM7435|PARROT/.test(up)) return '骁龙 7s Gen 2';
-    if (/SM7325/.test(up)) return '骁龙 778G';
     if (/SM6450/.test(up)) return '骁龙 6 Gen 1';
+    if (/SM7435/.test(up)) return '骁龙 7s Gen 2';
+    if (/PARROT/.test(up)) return '骁龙 7s Gen 2 / 6 Gen 1';
+    if (/SM7325/.test(up)) return '骁龙 778G';
     if (/SM6375/.test(up)) return '骁龙 695';
     if (/SM6225/.test(up)) return '骁龙 685 / 680';
     if (/SM4450/.test(up)) return '骁龙 4 Gen 2';

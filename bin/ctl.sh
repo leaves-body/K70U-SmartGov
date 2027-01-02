@@ -1871,7 +1871,7 @@ do_telemetry() {
       *SM8475*|*sm8475*|*:cape) _soc_name='骁龙 8+ Gen 1'; _gpu_name='Adreno 730' ;;
       *SM8450*|*sm8450*|*:taro) _soc_name='骁龙 8 Gen 1'; _gpu_name='Adreno 730' ;;
       *SM7675*|*sm7675*) _soc_name='骁龙 7+ Gen 3'; _gpu_name='Adreno 732' ;;
-      *SM7475*|*sm7475*) _soc_name='骁龙 7+ Gen 2'; _gpu_name='Adreno 725' ;;
+      *SM7475*|*sm7475*|*:ukee) _soc_name='骁龙 7+ Gen 2'; _gpu_name='Adreno 725' ;;
       *MT6991*|*mt6991*) _soc_name='天玑 9400'; _gpu_name='Immortalis-G925' ;;
       *MT6989*|*mt6989*)
         if is_k70u; then _soc_name='天玑 9300+'; else _soc_name='天玑 9300'; fi
